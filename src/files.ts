@@ -24,6 +24,18 @@ export function filenameProblem(name: string): string | null {
   return null;
 }
 
+/**
+ * `name` with the extension of `previous` when it was typed without one. What counts as an
+ * extension starts with a letter, so `v1.2` still gets its `.md`.
+ */
+export function keepExtension(name: string, previous: string): string {
+  const extension = /\.[a-z][a-z0-9]*$/i;
+  if (name === '' || extension.test(name)) return name;
+  const kept = extension.exec(previous)?.[0] ?? '';
+  const stem = name.replace(/[. ]+$/, '');
+  return kept === '' || stem === '' ? name : stem + kept;
+}
+
 export function isFileHandle(handle: FileSystemHandle | null | undefined): handle is FileSystemFileHandle {
   return handle?.kind === 'file';
 }
@@ -158,7 +170,11 @@ export async function writeText(handle: FileSystemFileHandle, text: string): Pro
 }
 
 export function downloadText(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+  downloadBlob(name, new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+}
+
+export function downloadBlob(name: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = name;

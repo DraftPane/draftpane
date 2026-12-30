@@ -51,6 +51,7 @@ describe('createInstallController', () => {
     const onPromptOnLoad = vi.fn();
     const controller = createInstallController({
       storage,
+      offerOnLoad: true,
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad,
       onInstalled: vi.fn(),
@@ -68,12 +69,34 @@ describe('createInstallController', () => {
     expect(onPromptOnLoad).toHaveBeenCalledTimes(1);
   });
 
+  it('holds the offer back on a first visit until asked, and makes it only once', () => {
+    const storage = freshStorage();
+    const onPromptOnLoad = vi.fn();
+    const controller = createInstallController({
+      storage,
+      offerOnLoad: false,
+      onAvailabilityChange: vi.fn(),
+      onPromptOnLoad,
+      onInstalled: vi.fn(),
+      onUpdate: vi.fn(),
+      onOfflineReady: vi.fn(),
+    });
+    controller.register();
+    controller.offerInstall();
+    window.dispatchEvent(makeBeforeInstallPromptEvent('accepted'));
+    expect(onPromptOnLoad).not.toHaveBeenCalled();
+    controller.offerInstall();
+    controller.offerInstall();
+    expect(onPromptOnLoad).toHaveBeenCalledTimes(1);
+  });
+
   it('does not prompt on load when user previously denied', () => {
     const storage = freshStorage();
     saveAppInstallState(storage, 'denied_by_user');
     const onPromptOnLoad = vi.fn();
     const controller = createInstallController({
       storage,
+      offerOnLoad: true,
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad,
       onInstalled: vi.fn(),
@@ -92,6 +115,7 @@ describe('createInstallController', () => {
     const storage = freshStorage();
     const controller = createInstallController({
       storage,
+      offerOnLoad: true,
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad: vi.fn(),
       onInstalled: vi.fn(),
@@ -114,6 +138,7 @@ describe('createInstallController', () => {
     const onInstalled = vi.fn();
     const controller = createInstallController({
       storage,
+      offerOnLoad: true,
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad: vi.fn(),
       onInstalled,
@@ -139,6 +164,7 @@ describe('createInstallController', () => {
     saveAppInstallState(storage, 'installed');
     const controller = createInstallController({
       storage,
+      offerOnLoad: true,
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad: vi.fn(),
       onInstalled: vi.fn(),
@@ -165,6 +191,7 @@ describe('service worker updates', () => {
     const onOfflineReady = vi.fn();
     createInstallController({
       storage,
+      offerOnLoad: true,
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad: vi.fn(),
       onInstalled: vi.fn(),

@@ -34,7 +34,8 @@ const livePreview = HighlightStyle.define([
 const editorTheme = EditorView.theme({
   '&': { color: 'var(--fg)', backgroundColor: 'transparent' },
   '&.cm-focused': { outline: 'none' },
-  '.cm-scroller': { fontFamily: 'var(--font-sans)' },
+  // Set here because CodeMirror's own line height (1.4) outranks a plain stylesheet rule.
+  '.cm-scroller': { fontFamily: 'var(--font-sans)', lineHeight: '1.7' },
   '.cm-content': { padding: '0', minHeight: '50vh', caretColor: 'var(--accent-text)' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent-text)', borderLeftWidth: '2px' },
   '.cm-placeholder': { color: 'var(--fg-muted)' },
@@ -184,14 +185,51 @@ class HangingIndent {
 
 const hangingIndent = ViewPlugin.fromClass(HangingIndent, { decorations: (plugin) => plugin.decorations });
 
+const focusLine = Decoration.line({ class: 'cm-focus-line' });
+
+/** Focus mode: marks the lines of the paragraph (or selection) being written; the rest is dimmed by CSS. */
+const paragraphFocus = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = this.build(view);
+    }
+    update(update: ViewUpdate): void {
+      if (update.docChanged || update.selectionSet || update.viewportChanged) this.decorations = this.build(update.view);
+    }
+    private build(view: EditorView): DecorationSet {
+      const { doc, selection } = view.state;
+      const blank = (n: number): boolean => doc.line(n).text.trim() === '';
+      // Only drawn lines matter, so a paragraph is never followed beyond the viewport.
+      const top = doc.lineAt(view.viewport.from).number;
+      const bottom = doc.lineAt(view.viewport.to).number;
+      let first = doc.lineAt(selection.main.from).number;
+      let last = doc.lineAt(selection.main.to).number;
+      while (first > top && !blank(first) && !blank(first - 1)) first--;
+      while (last < bottom && !blank(last) && !blank(last + 1)) last++;
+      const builder = new RangeSetBuilder<Decoration>();
+      for (let n = Math.max(first, top); n <= Math.min(last, bottom); n++) builder.add(doc.line(n).from, doc.line(n).from, focusLine);
+      return builder.finish();
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
+
+const focusing = (on: boolean): Extension => (on ? [paragraphFocus, EditorView.editorAttributes.of({ class: 'cm-focus-mode' })] : []);
+
+/** The text's top padding, which also clears an open find panel (see `--find-overlap` in styles.css). */
+const topPadding = (view: EditorView): number => parseFloat(getComputedStyle(view.contentDOM).paddingTop) || 0;
+
 /** One CodeMirror view serving Write (hybrid), Write + Raw and Read + Raw. */
 export class MarkdownEditor {
   readonly view: EditorView;
   private readonly stylingSlot = new Compartment();
   private readonly accessSlot = new Compartment();
   private readonly smartSlot = new Compartment();
+  private readonly focusSlot = new Compartment();
   private presentation: Presentation = { raw: false, readOnly: false };
   private smartLists = true;
+  private focusMode = false;
   /** The find query and replace-row state carry over when another document is loaded. */
   private readonly findMemory: FindMemory = { options: DEFAULT_FIND_OPTIONS, replaceOpen: false };
   /** Called with every view update (selection changes too), e.g. to keep the toolbar state in sync. */
@@ -238,6 +276,7 @@ export class MarkdownEditor {
       effects: [
         this.stylingSlot.reconfigure(styling(presentation.raw)),
         this.accessSlot.reconfigure(access(presentation.readOnly)),
+        this.focusSlot.reconfigure(focusing(this.focusMode && !presentation.readOnly)),
       ],
     });
   }
@@ -249,13 +288,20 @@ export class MarkdownEditor {
     this.view.dispatch({ effects: this.smartSlot.reconfigure(smartEditing(on)) });
   }
 
+  /** Dims everything but the paragraph being written (Write mode only). */
+  setFocusMode(on: boolean): void {
+    if (on === this.focusMode) return;
+    this.focusMode = on;
+    this.view.dispatch({ effects: this.focusSlot.reconfigure(focusing(on && !this.presentation.readOnly)) });
+  }
+
   /** The source line (0-based, fractional) at the top of the visible text, or null while the editor is hidden. */
   topLine(): number | null {
     const { view } = this;
     const box = view.scrollDOM.getBoundingClientRect();
     if (box.height === 0) return null;
     if (view.scrollDOM.scrollTop <= 0) return 0;
-    const height = box.top - view.documentTop;
+    const height = box.top + topPadding(view) - view.documentTop;
     const block = view.lineBlockAtHeight(height);
     const line = view.state.doc.lineAt(block.from).number - 1;
     return line + Math.min(1, Math.max(0, (height - block.top) / Math.max(1, block.height)));
@@ -338,6 +384,9 @@ export class MarkdownEditor {
         EditorView.contentAttributes.of({ 'aria-label': 'Markdown document', spellcheck: 'true' }),
         this.stylingSlot.of(styling(this.presentation.raw)),
         this.accessSlot.of(access(this.presentation.readOnly)),
+        this.focusSlot.of(focusing(this.focusMode && !this.presentation.readOnly)),
+        // Text scrolled to stops below the top padding, so line 1 shows the padding too.
+        EditorView.scrollMargins.of((view) => ({ top: topPadding(view) })),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) this.onChange();
           this.onUpdate?.(update);

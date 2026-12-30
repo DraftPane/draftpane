@@ -42,6 +42,23 @@ export function radioGroup(group: HTMLElement): void {
   });
 }
 
+/**
+ * Focuses something inside `surface` on the app's behalf (a document opened, the mode changed)
+ * without drawing its focus ring, which is meant for people who tab there. The mark goes as
+ * soon as focus leaves.
+ */
+export function focusQuietly(surface: HTMLElement, focus: () => void): void {
+  focus();
+  if (!surface.contains(document.activeElement)) return;
+  surface.dataset.quietFocus = '';
+  const onFocusOut = (event: FocusEvent): void => {
+    if (event.relatedTarget instanceof Node && surface.contains(event.relatedTarget)) return;
+    delete surface.dataset.quietFocus;
+    surface.removeEventListener('focusout', onFocusOut);
+  };
+  surface.addEventListener('focusout', onFocusOut);
+}
+
 export interface ConfirmOptions {
   title: string;
   body: string;
@@ -95,23 +112,36 @@ export interface ToastAction {
 export interface ToastOptions {
   /** Invoked when the user explicitly dismisses the toast. */
   onDismiss?: () => void;
+  /** Keeps this toast apart from other action toasts, so neither replaces the other. */
+  slot?: 'undo';
+}
+
+type ToastSlot = 'message' | 'action' | 'undo';
+interface Toast {
+  el: HTMLElement;
+  dismiss: () => void;
+  timer?: number;
 }
 
 const MESSAGE_TOAST_MS = 6000;
-let actionToast: HTMLElement | null = null;
-let messageToast: HTMLElement | null = null;
-let messageTimer: number | undefined;
+/** The toasts on screen, at most one per slot. */
+const toasts = new Map<ToastSlot, Toast>();
 let bannerTracked = false;
 
 /**
  * Shows a toast in `#toast`, a manual popover so it sits in the top layer above open menus.
- * At most two show at once: the latest toast with an action, which stays until it is used or
- * dismissed (×), and the latest plain message, which hides after a few seconds. A new message
- * replaces only the toast of its own kind, so a plain message never hides a pending action.
+ * A plain message hides after a few seconds; a toast with an action stays until it is used or
+ * dismissed (× or Escape). A new toast replaces only the one in its own slot (message, action,
+ * or the Undo for deleted drafts), so nothing that can still be acted on is lost to another.
  */
 export function notify(message: string, action?: ToastAction, options?: ToastOptions): void {
   const stack = byId('toast');
   trackInstallBanner();
+  const slot: ToastSlot = action ? (options?.slot ?? 'action') : 'message';
+  const dismissToast = (): void => {
+    removeToast(slot, toast);
+    options?.onDismiss?.();
+  };
   const toast = document.createElement('div');
   toast.className = 'toast';
   const text = document.createElement('span');
@@ -124,7 +154,7 @@ export function notify(message: string, action?: ToastAction, options?: ToastOpt
     button.className = 'btn btn-primary btn-sm';
     button.textContent = action.label;
     button.addEventListener('click', () => {
-      removeToast(toast);
+      removeToast(slot, toast);
       action.run();
     });
     toast.append(button);
@@ -135,20 +165,16 @@ export function notify(message: string, action?: ToastAction, options?: ToastOpt
     dismiss.className = 'toast-dismiss';
     dismiss.setAttribute('aria-label', 'Dismiss');
     dismiss.textContent = '×';
-    dismiss.addEventListener('click', () => {
-      removeToast(toast);
-      options?.onDismiss?.();
-    });
+    dismiss.addEventListener('click', dismissToast);
     toast.append(dismiss);
   }
-  if (action) {
-    if (actionToast) removeToast(actionToast);
-    actionToast = toast;
-  } else {
-    if (messageToast) removeToast(messageToast);
-    messageToast = toast;
-    messageTimer = window.setTimeout(() => removeToast(toast), MESSAGE_TOAST_MS);
-  }
+  const previous = toasts.get(slot);
+  if (previous) removeToast(slot, previous.el);
+  toasts.set(slot, {
+    el: toast,
+    dismiss: dismissToast,
+    timer: action ? undefined : window.setTimeout(() => removeToast(slot, toast), MESSAGE_TOAST_MS),
+  });
   stack.append(toast);
   // Re-showing moves the stack to the top of the top layer, above anything opened since.
   if (stack.matches(':popover-open')) stack.hidePopover();
@@ -156,12 +182,20 @@ export function notify(message: string, action?: ToastAction, options?: ToastOpt
   announce(action ? `${message} (${action.label} available)` : message);
 }
 
-function removeToast(toast: HTMLElement): void {
+/** Dismisses the newest toast, as its × would. Returns whether there was one. */
+export function dismissLatestToast(): boolean {
+  const newest = byId('toast').lastElementChild;
+  const toast = [...toasts.values()].find(({ el }) => el === newest);
+  toast?.dismiss();
+  return toast !== undefined;
+}
+
+function removeToast(slot: ToastSlot, toast: HTMLElement): void {
   toast.remove();
-  if (toast === actionToast) actionToast = null;
-  if (toast === messageToast) {
-    messageToast = null;
-    clearTimeout(messageTimer);
+  const shown = toasts.get(slot);
+  if (shown?.el === toast) {
+    clearTimeout(shown.timer);
+    toasts.delete(slot);
   }
   const stack = byId('toast');
   if (!stack.hasChildNodes() && stack.matches(':popover-open')) stack.hidePopover();
@@ -171,7 +205,7 @@ function removeToast(toast: HTMLElement): void {
  * Toasts are announced through a separate, always-rendered live region: the stack itself is
  * `display: none` until it opens, and live regions that appear with their content stay silent.
  */
-function announce(message: string): void {
+export function announce(message: string): void {
   const status = byId('toast-status');
   status.textContent = '';
   window.setTimeout(() => (status.textContent = message), 50);

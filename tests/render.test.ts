@@ -261,7 +261,7 @@ describe('renderMarkdown', () => {
 
     it('keeps void and self-closed tags as HTML', async () => {
       expect(await render('x<br>y')).toBe('<p>x<br>y</p>\n');
-      expect(await render('<img src="a.png" alt="a">')).toContain('<img src="a.png" alt="a">');
+      expect(await render('<img src="https://a.test/a.png" alt="a">')).toContain('<img src="https://a.test/a.png" alt="a">');
       expect(await render('a <hr/> b')).toContain('<hr>');
     });
 

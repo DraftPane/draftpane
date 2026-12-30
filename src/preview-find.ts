@@ -87,6 +87,13 @@ class PositionMap {
  */
 const placeholders = new WeakSet<Element>();
 
+/** The app's own controls inside the preview (Copy, image placeholders): on screen, but not the document's text. */
+const controls = new WeakSet<Element>();
+
+export function skipInFind(el: Element): void {
+  controls.add(el);
+}
+
 /** The preview's empty-state message, which find never searches. */
 export function previewPlaceholder(message: string): HTMLElement {
   const el = document.createElement('p');
@@ -108,7 +115,7 @@ function unrendered(el: Element): boolean {
 function opaque(el: Element): boolean {
   // KaTeX renders each formula twice (MathML and HTML); neither reads like its source. Only the
   // app's own (marked) output counts: the author's raw HTML may reuse the class names.
-  return OPAQUE.has(el.localName) || isMarkedMath(el);
+  return OPAQUE.has(el.localName) || isMarkedMath(el) || controls.has(el);
 }
 
 /**

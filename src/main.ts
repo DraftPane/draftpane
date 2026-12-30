@@ -2,13 +2,14 @@ import 'katex/dist/katex.min.css';
 import './styles.css';
 
 import { MarkdownEditor } from './editor';
-import { anchorTarget, renderMarkdown, taskTick } from './render';
+import { anchorTarget, documentHeadings, renderMarkdown, taskTick, type Heading } from './render';
 import { previewSelectionLine, previewTopLine, previewVisibleLines, scrollPreviewTo, scrollPreviewToLine } from './scroll-sync';
 import { countWords, readingLabel, wordsLabel } from './stats';
 import { debounce } from './debounce';
 import {
   DraftStore,
   clearBrowserData,
+  hasVisited,
   loadReopenDismissed,
   loadSettings,
   resolveModeForContent,
@@ -20,6 +21,8 @@ import {
   type DraftMeta,
   type Mode,
   type Settings,
+  type TextSize,
+  type TextWidth,
   type ThemePreference,
   type View,
 } from './storage';
@@ -27,6 +30,7 @@ import {
   MAX_FOLDER_FILES,
   chooseFileFallback,
   createUntitledFile,
+  downloadBlob,
   downloadText,
   ensureWritePermission,
   filenameProblem,
@@ -35,6 +39,7 @@ import {
   isDirectoryHandle,
   isFileHandle,
   isMarkdownName,
+  keepExtension,
   listMarkdownFiles,
   pickFileToOpen,
   pickFolder,
@@ -55,9 +60,14 @@ import { createInstallController } from './pwa';
 import { createToolbar } from './toolbar';
 import { FORMAT_COMMANDS, shortcutLabel } from './format';
 import { findShortcut } from './find-panel';
-import { PreviewFind, previewPlaceholder } from './preview-find';
+import { PreviewFind, previewPlaceholder, skipInFind } from './preview-find';
+import { decoratePreview, markScrollableTables } from './preview-decor';
+import { LOCAL_SRC_ATTR, LocalImages, type ImageBase } from './images';
+import { Outline } from './outline';
+import { zipDrafts } from './export';
+import { protectStorage, storageProtected } from './protect';
 import { LoadingIndicator } from './loading';
-import { IS_MAC, byId, chooseDialog, confirmDialog, formatBytes, notify, radioGroup, timeAgo } from './ui';
+import { IS_MAC, byId, chooseDialog, confirmDialog, dismissLatestToast, focusQuietly, formatBytes, notify, radioGroup, timeAgo } from './ui';
 
 interface DraftDoc {
   kind: 'draft';
@@ -92,7 +102,12 @@ const DISK_AUTOSAVE_MS = 1000;
 const STATS_DEBOUNCE_MS = 150;
 /** How long "Saved ✓" confirms an explicit save. */
 const SAVED_FLASH_MS = 1500;
-const DEFAULT_EDITOR_WIDTH = 720;
+const OUTLINE_REFRESH_MS = 300;
+/** After choosing a heading, how long scrolling to it may not mark another one. */
+const OUTLINE_HOLD_MS = 250;
+/** Width of the text column at the normal text size, in px, including its side insets. */
+const COLUMN_WIDTHS: Record<TextWidth, number> = { narrow: 540, normal: 640, wide: 820 };
+const TEXT_SCALES: Record<TextSize, number> = { small: 0.9, normal: 1, large: 1.2 };
 const MAX_MATH_FIT_STEPS = 8;
 /** Bisection steps when fitting a table's math: precision is the widest formula / 2^n. */
 const TABLE_FIT_STEPS = 10;
@@ -101,10 +116,13 @@ const MATH_FIT_TOLERANCE_PX = 0.5;
 /** Scale slightly below the exact fit so rounding never clips the last glyph. */
 const MATH_FIT_MARGIN = 0.995;
 
+/** Read before the store creates its first draft. */
+const returningVisitor = hasVisited(localStorage);
 const store = new DraftStore(localStorage);
 const settings: Settings = loadSettings(localStorage);
 const editor = new MarkdownEditor(byId('editor'), onDocChange, byId('find-host'));
 editor.setSmartLists(settings.smartLists);
+editor.setFocusMode(settings.focusMode);
 const toolbar = createToolbar(byId('format-toolbar'), () => editor.view);
 editor.onUpdate = (update) => {
   if (update.docChanged || update.selectionSet || update.focusChanged) toolbar.refresh();
@@ -142,13 +160,20 @@ let folder: OpenFolder | null = null;
 let folderScan = 0;
 /** The remembered file from last session, while reopening it waits for the user to allow access. */
 let pendingReopen: RememberedFile | null = null;
-/** The next opening of the file menu focuses the name field instead of the current row. */
-let focusRenameOnOpen = false;
+/** The document whose name is being edited in the top bar. */
+let titleEdit: Doc | null = null;
+/** The document the user let load images from other sites while the setting is off. */
+let remoteImagesFor: Doc | null = null;
+/** Something was written and saved in this session. */
+let wroteSomething = false;
+/** The browser was asked, this session, to keep the drafts (it now holds one worth keeping). */
+let askedForProtection = false;
 const saveDraftSoon = debounce(() => saveDraft(), DRAFT_AUTOSAVE_MS);
 const saveDiskSoon = debounce(() => {
   void saveDisk();
 }, DISK_AUTOSAVE_MS);
 const statsSoon = debounce(() => updateStats(), STATS_DEBOUNCE_MS);
+const outlineSoon = debounce(() => refreshOutline(), OUTLINE_REFRESH_MS);
 
 const popover = byId<HTMLDivElement>('file-popover');
 const settingsButton = byId<HTMLButtonElement>('settings-button');
@@ -157,6 +182,10 @@ const installBanner = byId('install-banner');
 const preview = byId('preview');
 /** Find in the rendered preview; shares the query with the editor's find. */
 const previewFind = new PreviewFind(preview, byId('preview-find-host'), editor.sharedFindMemory);
+const outlinePanel = byId('outline');
+const outline = new Outline(byId('outline-list'), byId('outline-empty'), (heading) => chooseHeading(heading));
+let outlineHeldUntil = 0;
+const localImages = new LocalImages(locateDocument, localImageProblem, skipInFind);
 const canvas = byId('canvas');
 const loadingOverlay = byId('loading-overlay');
 const loadingStatus = byId('loading-status');
@@ -195,6 +224,7 @@ function labelLoading(name: string | undefined): void {
 
 const installController = createInstallController({
   storage: localStorage,
+  offerOnLoad: returningVisitor,
   onAvailabilityChange: () => refreshSettingsPopover(),
   onPromptOnLoad: () => {
     installBanner.hidden = false;
@@ -243,7 +273,12 @@ function setSaveState(state: SaveState, error?: string | null): void {
   byId('status-text').textContent = saveError ?? statusText(state);
   byId('status-dot').dataset.state = state;
   byId('file-status').dataset.state = state;
-  byId('file-name').textContent = displayName();
+  const name = displayName();
+  byId('file-name').textContent = name;
+  const title = byId('title-button');
+  title.title = 'Rename';
+  title.setAttribute('aria-label', `${name}, rename`);
+  updatePageHeading();
   const unsaved = state === 'dirty' || state === 'error';
   document.title = `${unsaved ? '• ' : ''}${displayName()} · DraftPane`;
   if (popover.matches(':popover-open')) renderSaveError();
@@ -277,6 +312,18 @@ function displayName(): string {
   return doc.kind === 'draft' ? store.active.name : doc.name;
 }
 
+/** The page's main heading for screen readers; the rendered document's own takes over when it has one. */
+function updatePageHeading(): void {
+  const heading = byId('page-heading');
+  heading.textContent = displayName();
+  heading.hidden = !preview.hidden && preview.querySelector('h1') !== null;
+}
+
+/** An empty draft says where drafts are kept and offers a file to open instead. */
+function updateEmptyHint(): void {
+  byId('empty-hint').hidden = doc.kind !== 'draft' || currentMode !== 'write' || editor.view.state.doc.length > 0;
+}
+
 function updateStats(): void {
   docWords ??= countWords(editor.text);
   const { state } = editor.view;
@@ -297,10 +344,18 @@ function afterLoad(): void {
   lastSavedAt = (doc.kind === 'draft' ? store.active.updatedAt : doc.lastModified) || null;
   // applyMode() refreshes the stats, so the new document's words are counted there.
   docWords = null;
+  endTitleEdit();
   applyMode();
   preview.scrollTop = 0;
   setSaveState(doc.kind === 'file' ? (fileDirty() ? 'dirty' : 'saved') : 'saved');
   if (popover.matches(':popover-open')) refreshPopover();
+  refreshOutline();
+  offerInstall();
+}
+
+/** The install banner waits for a return visit, or for a pause after the first saved writing. */
+function offerInstall(): void {
+  if (returningVisitor || wroteSomething) installController.offerInstall();
 }
 
 function fileDirty(): boolean {
@@ -318,7 +373,9 @@ function onDocChange(): void {
     setSaveState('dirty');
   }
   docWords = null;
+  updateEmptyHint();
   statsSoon.schedule();
+  if (!outlinePanel.hidden) outlineSoon.schedule();
 }
 
 function saveDraft(): void {
@@ -329,6 +386,11 @@ function saveDraft(): void {
     store.autoName(doc.id, editor.text);
     lastSavedAt = Date.now();
     setSaveState('saved');
+    if (!askedForProtection && editor.text.trim() !== '') {
+      wroteSomething = true;
+      askedForProtection = true;
+      void protectStorage(localStorage);
+    }
   } catch (error) {
     setSaveState('error', describeError(error));
     reportSaveFailure();
@@ -367,6 +429,7 @@ async function writeDisk(target: FileDoc, text: string): Promise<void> {
     target.lastModified = lastModified;
     if (doc !== target) return;
     lastSavedAt = Date.now();
+    wroteSomething = true;
     setSaveState(fileDirty() ? 'dirty' : 'saved');
   } catch (error) {
     if (doc !== target) return;
@@ -538,7 +601,7 @@ async function switchDraft(id: string): Promise<void> {
 }
 
 /**
- * Shows a fresh draft and offers to name it. An empty, never-named draft (the one open, or
+ * Shows a fresh draft, ready to write in; it names itself after its first heading. An empty, never-named draft (the one open, or
  * the last one used when a disk file is open) is reused instead of adding another.
  */
 async function newDraft(): Promise<void> {
@@ -556,7 +619,8 @@ async function newDraft(): Promise<void> {
       }
     }
   }
-  promptRename();
+  setMode('write');
+  editor.focus();
 }
 
 /**
@@ -714,6 +778,7 @@ async function chooseFolder(): Promise<void> {
 async function openFolder(handle: FileSystemDirectoryHandle): Promise<void> {
   folder = { handle, files: null, truncated: false, currentPath: null, expanded: new Set(), needsPermission: false };
   await rememberFolder(handle);
+  refreshLocalImages();
   if (popover.matches(':popover-open')) refreshPopover();
   else popover.showPopover();
 }
@@ -723,6 +788,7 @@ function closeFolder(): void {
   if (!closed) return;
   folder = null;
   void forgetFolder();
+  refreshLocalImages();
   renderFolder();
   // The section is gone with the focused button; land on something nearby in the menu.
   if (popover.matches(':popover-open') && !popover.contains(document.activeElement)) byId('import-file').focus();
@@ -756,6 +822,7 @@ async function scanFolder(): Promise<void> {
     if (generation !== folderScan || folder !== target) return;
     if (isPermissionError(error)) {
       target.needsPermission = true;
+      refreshLocalImages();
     } else {
       target.files ??= [];
       notify(`Could not read “${target.handle.name}”: ${describeError(error)}`);
@@ -773,6 +840,7 @@ async function allowFolderAccess(): Promise<void> {
   }
   if (folder !== target) return;
   target.needsPermission = false;
+  refreshLocalImages();
   renderFolder();
   await scanFolder();
 }
@@ -791,45 +859,86 @@ async function newFolderFile(): Promise<void> {
     notify(`Could not create a file: ${describeError(error)}`);
     return;
   }
-  if (await openHandle(handle)) promptRename();
+  if (await openHandle(handle)) editTitle();
 }
 
 // ── Renaming ──────────────────────────────────────────────────────────────────
 
-async function renameTo(rawName: string): Promise<void> {
-  const name = rawName.trim();
-  if (doc.kind === 'draft') {
-    const problem = renameDraft(doc.id, name);
-    if (problem !== null) {
-      showRenameHint(problem);
-      return;
-    }
-    if (popover.matches(':popover-open')) refreshPopover();
-    showRenameHint(`Renamed to “${name}”`);
-    return;
-  }
+/** Turns the document's name in the top bar into a text field. Enter or leaving it saves, Escape cancels. */
+function editTitle(): void {
+  popover.hidePopover();
+  const input = byId<HTMLInputElement>('title-input');
+  titleEdit = doc;
+  input.value = displayName();
+  input.setCustomValidity('');
+  byId('title-button').hidden = true;
+  input.hidden = false;
+  input.focus();
+  selectBaseName(input);
+}
+
+function endTitleEdit(): void {
+  if (titleEdit === null) return;
+  titleEdit = null;
+  byId('title-input').hidden = true;
+  byId('title-button').hidden = false;
+}
+
+/** Saves the edited name. A name that can't be used keeps the field open, or is dropped when focus has left. */
+function saveTitle(leaving: boolean): void {
+  const input = byId<HTMLInputElement>('title-input');
+  const target = titleEdit;
+  if (target === null) return;
+  const name = keepExtension(input.value.trim(), displayName());
   const problem = filenameProblem(name);
-  if (problem !== null) {
-    showRenameHint(problem);
+  if (problem !== null && !leaving) {
+    input.setCustomValidity(problem);
+    input.reportValidity();
     return;
   }
-  if (!('move' in doc.handle)) {
-    doc.name = name;
-    await rememberFile({ handle: doc.handle, name });
-    showRenameHint(`Renamed in DraftPane only — on disk the file is still “${doc.handle.name}”`);
-    setSaveState(saveState, saveError);
+  const unchanged = name === displayName();
+  endTitleEdit();
+  if (!leaving) focusDocument();
+  if (problem !== null) {
+    if (name !== '') notify(`Not renamed: ${problem}`);
+  } else if (!unchanged && target === doc) {
+    void renameTo(name);
+  }
+}
+
+function focusDocument(): void {
+  if (preview.hidden) focusQuietly(byId('editor'), () => editor.focus());
+  else focusQuietly(preview, () => preview.focus({ preventScroll: true }));
+}
+
+/** Renames the open document. `name` has passed `filenameProblem`. */
+async function renameTo(name: string): Promise<void> {
+  const target = doc;
+  if (target.kind === 'draft') {
+    try {
+      renameDraft(target.id, name);
+    } catch (error) {
+      notify(`Could not rename: ${describeError(error)}`);
+    }
+    return;
+  }
+  if (!('move' in target.handle)) {
+    target.name = name;
+    if (doc === target) setSaveState(saveState, saveError);
+    notify(`Renamed in DraftPane only — on disk the file is still “${target.handle.name}”`);
+    await rememberFile({ handle: target.handle, name });
     return;
   }
   try {
-    if (!(await ensureWritePermission(doc.handle))) throw new DOMException('Permission denied', 'NotAllowedError');
-    await doc.handle.move!(name);
-    doc.name = name;
-    await rememberFile({ handle: doc.handle, name });
-    showRenameHint(`Renamed to “${name}” on disk`);
+    if (!(await ensureWritePermission(target.handle))) throw new DOMException('Permission denied', 'NotAllowedError');
+    await target.handle.move!(name);
+    target.name = name;
+    if (doc !== target) return;
     setSaveState(saveState, saveError);
+    await rememberFile({ handle: target.handle, name });
     if (folder) void scanFolder();
   } catch (error) {
-    showRenameHint(`Renaming on disk failed — ${describeError(error)}. Nothing was changed.`);
+    notify(`Renaming on disk failed — ${describeError(error)}. Nothing was changed.`);
   }
 }
 
@@ -844,29 +953,6 @@ function renameDraft(id: string, rawName: string): string | null {
   return null;
 }
 
-function showRenameHint(message: string): void {
-  const hint = byId('rename-hint');
-  hint.textContent = message;
-  hint.hidden = message === '';
-}
-
-/** Opens the file menu with the name field focused and the base name selected (after "New"). */
-function promptRename(): void {
-  if (!popover.matches(':popover-open')) {
-    focusRenameOnOpen = true;
-    popover.showPopover();
-    return;
-  }
-  refreshPopover();
-  focusRenameInput();
-}
-
-function focusRenameInput(): void {
-  const input = byId<HTMLInputElement>('rename-input');
-  input.focus();
-  selectBaseName(input);
-}
-
 /** Selects the name without its extension, ready to type over. */
 function selectBaseName(input: HTMLInputElement): void {
   const dot = input.value.lastIndexOf('.');
@@ -875,8 +961,18 @@ function selectBaseName(input: HTMLInputElement): void {
 
 // ── Deleting and clearing browser storage ────────────────────────────────────
 
+interface DeletedDraft {
+  meta: DraftMeta;
+  text: string;
+  /** The draft shown in its place, when the deleted one was open. */
+  replacedBy: string | null;
+}
+/** Everything the Undo toast can still bring back, oldest first. */
+let deletedDrafts: DeletedDraft[] = [];
+
 /**
- * Deletes a browser draft at once, with an Undo toast. Only when that draft is the open
+ * Deletes a browser draft at once, with an Undo toast that covers every draft deleted since it
+ * appeared. Only when that draft is the open
  * document does the editor move on (to the most recent remaining draft, or a fresh one if it
  * was the last); deleting any other draft leaves the open document and its pending autosave
  * alone. The file menu stays open, and focus moves to the row that took the deleted one's place.
@@ -902,18 +998,59 @@ function deleteDraft(id: string): void {
     const next = listRows(byId('draft-list'));
     next[Math.min(Math.max(rowIndex, 0), next.length - 1)]?.focus();
   }
-  notify(`Deleted “${removed.name}”`, { label: 'Undo', run: () => void undoDelete(removed, text, wasOpen) });
+  deletedDrafts.push({ meta: removed, text, replacedBy: wasOpen ? store.active.id : null });
+  offerUndoDelete();
 }
 
-async function undoDelete(draft: DraftMeta, text: string, wasOpen: boolean): Promise<void> {
-  try {
-    store.restore(draft, text);
-  } catch (error) {
-    notify(`Could not restore “${draft.name}”: ${describeError(error)}`);
+function offerUndoDelete(): void {
+  const [first] = deletedDrafts;
+  if (!first) return;
+  notify(
+    deletedDrafts.length === 1 ? `Deleted “${first.meta.name}”` : `Deleted ${deletedDrafts.length} drafts`,
+    { label: deletedDrafts.length === 1 ? 'Undo' : 'Undo All', run: () => void undoDelete() },
+    { slot: 'undo', onDismiss: () => (deletedDrafts = []) },
+  );
+}
+
+async function undoDelete(): Promise<void> {
+  const batch = deletedDrafts;
+  const failed: DeletedDraft[] = [];
+  let failure: unknown;
+  for (const entry of batch) {
+    try {
+      store.restore(entry.meta, entry.text);
+    } catch (error) {
+      failed.push(entry);
+      failure = error;
+    }
+  }
+  deletedDrafts = failed;
+  if (failed.length > 0) {
+    notify(`Could not restore ${failed.length === 1 ? `“${failed[0]!.meta.name}”` : `${failed.length} drafts`}: ${describeError(failure)}`);
+    offerUndoDelete();
+  }
+  // Step back through the drafts that were open, unless the user has moved on since.
+  const open = doc.kind === 'draft' ? doc.id : null;
+  let reopen = open;
+  for (const entry of [...batch].reverse()) {
+    if (reopen !== null && entry.replacedBy === reopen && !failed.includes(entry)) reopen = entry.meta.id;
+  }
+  if (reopen !== null && reopen !== open) await switchDraft(reopen);
+  else if (popover.matches(':popover-open')) refreshPopover();
+}
+
+/** Downloads every draft that has text in it as one zip of Markdown files. */
+function exportDrafts(): void {
+  const drafts = store
+    .list()
+    .map(({ id, name, updatedAt }) => ({ name, updatedAt, text: doc.kind === 'draft' && doc.id === id ? editor.text : store.read(id) }))
+    .filter(({ text }) => text.trim() !== '');
+  if (drafts.length === 0) {
+    notify('There are no drafts with text to export');
     return;
   }
-  if (wasOpen) await switchDraft(draft.id);
-  else if (popover.matches(':popover-open')) refreshPopover();
+  downloadBlob(`draftpane-drafts-${new Date().toISOString().slice(0, 10)}.zip`, new Blob([zipDrafts(drafts)], { type: 'application/zip' }));
+  notify(`Exported ${drafts.length} draft${drafts.length === 1 ? '' : 's'}`);
 }
 
 async function clearBrowser(): Promise<void> {
@@ -1066,11 +1203,13 @@ function applyMode(): void {
     const offScreen = reading !== null && (cursor < Math.floor(reading.top) || cursor > reading.bottom);
     editor.revealLine(place, selectedLine ?? (offScreen ? Math.floor(place) : null));
   }
-  if (currentMode === 'write') editor.focus();
+  // Changing a setting must not pull focus out of the Settings menu.
+  if (active !== null && settingsPopover.contains(active)) {
+    // Focus stays on the setting.
+  } else if (currentMode === 'write') editor.focus();
   else if (focusInDocument && !findFocused) {
     // Focus left behind on the now hidden surface would fall to the page, where keys scroll nothing.
-    if (formattedVisible) preview.focus({ preventScroll: true });
-    else editor.focus();
+    focusDocument();
   }
   // An open find panel follows the switch between the editor and the rendered preview.
   if (formattedVisible && editor.isFindOpen()) {
@@ -1080,22 +1219,15 @@ function applyMode(): void {
     previewFind.close({ restoreFocus: false });
     editor.reopenFind(findFocused);
   }
-  syncToggle('mode-toggle', currentMode, currentMode === 'write' ? 'read' : 'write', 'Mod-e');
-  syncToggle('view-toggle', currentView, currentView === 'raw' ? 'formatted' : 'raw', 'Mod-Shift-e');
+  for (const option of document.querySelectorAll<HTMLElement>('[data-mode-option]')) {
+    option.setAttribute('aria-pressed', String(option.dataset.modeOption === currentMode));
+  }
+  byId('raw-chip').hidden = currentView !== 'raw';
+  updateEmptyHint();
+  followOutline();
   setSaveState(saveState, saveError);
   // The selection word count shows only while the editor is visible.
   updateStats();
-}
-
-const TOGGLE_LABELS: Record<Mode | View, string> = { write: 'Write', read: 'Read', formatted: 'Formatted', raw: 'Raw' };
-
-/** Shows the current mode or view on its toggle; the name and tooltip say what a press switches to. */
-function syncToggle(id: string, state: Mode | View, next: Mode | View, keys: string): void {
-  const button = byId(id);
-  const label = TOGGLE_LABELS[state];
-  for (const face of button.querySelectorAll<HTMLElement>('.toggle-face')) face.toggleAttribute('data-current', face.dataset.state === state);
-  button.setAttribute('aria-label', `${label}, switch to ${TOGGLE_LABELS[next]}`);
-  button.title = `Switch to ${TOGGLE_LABELS[next]} (${shortcutLabel(keys, IS_MAC)})`;
 }
 
 function setMode(mode: Mode): void {
@@ -1110,14 +1242,21 @@ function setView(view: View): void {
   applyMode();
 }
 
-function toggleMode(): void {
-  chosenMode = currentMode === 'read' ? 'write' : 'read';
-  setMode(chosenMode);
+/** The user picked a mode; later documents keep it for the session (unless Auto decides). */
+function chooseMode(mode: Mode): void {
+  chosenMode = mode;
+  setMode(mode);
 }
 
-function toggleView(): void {
-  chosenView = currentView === 'raw' ? 'formatted' : 'raw';
-  setView(chosenView);
+function toggleMode(): void {
+  chooseMode(currentMode === 'read' ? 'write' : 'read');
+}
+
+/** For this session only; the View setting also sticks. */
+function chooseView(view: View): void {
+  chosenView = view;
+  setView(view);
+  if (settingsPopover.matches(':popover-open')) refreshSettingsPopover();
 }
 
 let previewGeneration = 0;
@@ -1133,22 +1272,153 @@ let previewDoc: Doc | null = null;
 async function refreshPreview(line?: number): Promise<void> {
   if (preview.hidden) return;
   const generation = ++previewGeneration;
+  const target = doc;
   const source = editor.text;
   const sameDoc = previewDoc === doc && line === undefined && preview.firstChild !== null;
   previewDoc = doc;
   if (source === '') {
     preview.replaceChildren(previewPlaceholder('Nothing to read yet.'));
+    updatePageHeading();
     return;
   }
   if (!sameDoc) preview.replaceChildren();
-  const html = await renderMarkdown(source);
+  const html = await renderMarkdown(source, { remoteImages: remoteImagesAllowed() });
   if (generation !== previewGeneration || preview.hidden) return;
   const scrollTop = preview.scrollTop;
   preview.innerHTML = html;
+  decoratePreview(preview, loadRemoteImages);
+  updatePageHeading();
+  const images = localImages.show(preview, { doc: target, folder: readableFolder() });
   updateEditorWidth();
   if (line !== undefined) scrollPreviewToLine(preview, line);
   else if (sameDoc) preview.scrollTop = scrollTop;
+  followOutline();
+  await images;
+  // Placeholders may have changed how wide a table is.
+  if (generation === previewGeneration && !preview.hidden && preview.querySelector('table .image-placeholder')) updateEditorWidth();
 }
+
+// ── Images in the preview ─────────────────────────────────────────────────────
+
+function remoteImagesAllowed(): boolean {
+  return settings.remoteImages || remoteImagesFor === doc;
+}
+
+function loadRemoteImages(): void {
+  remoteImagesFor = doc;
+  void refreshPreview();
+  focusDocument();
+}
+
+function readableFolder(): FileSystemDirectoryHandle | null {
+  return folder && !folder.needsPermission ? folder.handle : null;
+}
+
+/** The open file's place in the opened folder, if it is in there. */
+async function locateDocument(): Promise<ImageBase | null> {
+  const root = readableFolder();
+  if (!root || doc.kind !== 'file') return null;
+  const path = await root.resolve(doc.handle);
+  return path ? { folder: root, docPath: path.join('/') } : null;
+}
+
+function localImageProblem(): string {
+  if (doc.kind === 'draft') return 'drafts can’t show images from your disk';
+  if (!supportsFolderAccess) return 'this browser can’t read images beside a file';
+  if (!folder) return 'open the file’s folder to show it';
+  return folder.needsPermission ? 'allow access to the folder to show it' : 'this file isn’t in the open folder';
+}
+
+/** A folder opened, closed or became readable: relative images may resolve differently now. */
+function refreshLocalImages(): void {
+  if (!preview.hidden && preview.querySelector(`[${LOCAL_SRC_ATTR}], .image-placeholder`)) void refreshPreview();
+}
+
+// ── Outline ───────────────────────────────────────────────────────────────────
+
+function refreshOutline(): void {
+  outlineSoon.cancel();
+  if (outlinePanel.hidden) return;
+  outline.render(documentHeadings(editor.text));
+  followOutline();
+}
+
+/** Marks the section at the top of the screen. */
+function followOutline(): void {
+  if (outlinePanel.hidden || performance.now() < outlineHeldUntil) return;
+  // A little past the top edge, so rounding never leaves the previous section marked.
+  outline.follow((preview.hidden ? (editor.topLine() ?? 0) : previewTopLine(preview)) + 0.1);
+}
+
+function chooseHeading({ line }: Heading): void {
+  outlineHeldUntil = performance.now() + OUTLINE_HOLD_MS;
+  // On small screens the outline covers the text.
+  if (!wideLayout.matches) showOutline(false);
+  if (preview.hidden) {
+    editor.revealLine(line, line);
+    focusDocument();
+    return;
+  }
+  const heading = preview.querySelector<HTMLElement>(`:is(h1, h2, h3, h4, h5, h6)[data-line="${line}"]`);
+  if (!heading) return;
+  for (let hidden = heading.closest('details:not([open])'); hidden; hidden = heading.closest('details:not([open])')) {
+    hidden.setAttribute('open', '');
+  }
+  scrollPreviewTo(preview, heading);
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+}
+
+function showOutline(open: boolean): void {
+  if (open === !outlinePanel.hidden) return;
+  outlinePanel.hidden = !open;
+  byId('outline-toggle').setAttribute('aria-expanded', String(open));
+  refreshOutline();
+  // Docked, it takes width from the document.
+  updateEditorWidth();
+}
+
+/** The user opened or closed the outline; where it is docked, that is remembered. */
+function toggleOutline(open: boolean): void {
+  const hadFocus = outlinePanel.contains(document.activeElement);
+  showOutline(open);
+  if (wideLayout.matches) {
+    settings.outline = open;
+    saveSettings(localStorage, settings);
+  }
+  if (open) (outlinePanel.querySelector<HTMLElement>('[aria-current]') ?? outlinePanel.querySelector<HTMLElement>('.outline-item') ?? byId('outline-close')).focus();
+  else if (hadFocus) byId('outline-toggle').focus();
+}
+
+/** Open where it docks beside the text, if it was left open; closed where it would cover the text. */
+function restoreOutline(): void {
+  showOutline(wideLayout.matches && settings.outline);
+}
+
+function setupOutline(): void {
+  byId('outline-toggle').addEventListener('click', () => toggleOutline(Boolean(outlinePanel.hidden)));
+  byId('outline-close').addEventListener('click', () => toggleOutline(false));
+  outlinePanel.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    toggleOutline(false);
+  });
+  let frame = 0;
+  const onScroll = (): void => {
+    if (frame === 0 && !outlinePanel.hidden) {
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        followOutline();
+      });
+    }
+  };
+  preview.addEventListener('scroll', onScroll, { passive: true });
+  editor.view.scrollDOM.addEventListener('scroll', onScroll, { passive: true });
+  restoreOutline();
+  wideLayout.addEventListener('change', restoreOutline);
+}
+
+// ── Column width and math ─────────────────────────────────────────────────────
 
 /** Ticking a task checkbox in Read mode ticks its `[ ]` in the source, which then autosaves. */
 async function toggleTask(box: HTMLInputElement): Promise<void> {
@@ -1194,10 +1464,23 @@ function setupPreview(): void {
   });
 }
 
+function columnWidth(): number {
+  return Math.round(COLUMN_WIDTHS[settings.textWidth] * TEXT_SCALES[settings.textSize]);
+}
+
+/** Applies the text size and width settings (read by styles.css). */
+function applyReading(): void {
+  const { style } = document.documentElement;
+  style.setProperty('--text-scale', String(TEXT_SCALES[settings.textSize]));
+  style.setProperty('--column-width', `${columnWidth()}px`);
+  editor.view.requestMeasure();
+  updateEditorWidth();
+}
+
 /**
  * Lets a wide document use more of the window, then scales display math that still
- * cannot fit. Horizontal scrolling is disabled in the preview, so anything left
- * over must shrink rather than show a scrollbar.
+ * cannot fit. The preview itself never scrolls sideways: formulas shrink, and tables
+ * scroll in a box of their own (`decoratePreview`).
  */
 function updateEditorWidth(): void {
   canvas.style.removeProperty('--editor-width');
@@ -1210,13 +1493,15 @@ function updateEditorWidth(): void {
   const natural = formulaWidths(formulas);
   const tables = [...preview.querySelectorAll<HTMLTableElement>('table')];
   const tableExtra = tableWidthDeficit(tables);
-  let needed = DEFAULT_EDITOR_WIDTH;
+  const column = columnWidth();
+  let needed = column;
   for (const width of natural) needed = Math.max(needed, width + padding);
   if (tableExtra > 0) needed = Math.max(needed, preview.clientWidth - horizontalPadding(preview) + padding + tableExtra);
-  if (needed > DEFAULT_EDITOR_WIDTH) {
+  if (needed > column) {
     canvas.style.setProperty('--editor-width', `${Math.ceil(Math.min(needed, canvas.clientWidth))}px`);
   }
   fitDisplayMath(formulas, natural);
+  markScrollableTables(preview);
 }
 
 /**
@@ -1435,7 +1720,7 @@ function placeToolbar(): void {
 /** App-wide shortcuts for the Settings list, as CodeMirror key specs (alternatives in order). */
 const GLOBAL_SHORTCUTS: readonly { label: string; keys: string[] }[] = [
   { label: 'Write / Read', keys: ['Mod-e'] },
-  { label: 'Raw Markdown', keys: ['Mod-Shift-e'] },
+  { label: 'Formatted / Raw', keys: ['Mod-Shift-e'] },
   { label: 'Save', keys: ['Mod-s'] },
   { label: 'Move to disk / Save as…', keys: ['Mod-Shift-s'] },
   { label: 'Open file', keys: ['Mod-o'] },
@@ -1453,7 +1738,7 @@ const GLOBAL_SHORTCUTS: readonly { label: string; keys: string[] }[] = [
   { label: 'Nest / un-nest list item (Smart Lists)', keys: ['Tab', 'Shift-Tab'] },
 ];
 
-/** Fills the Keyboard shortcuts list in Settings from the global shortcuts and `FORMAT_COMMANDS`. */
+/** Fills the Keyboard Shortcuts dialog from the global shortcuts and `FORMAT_COMMANDS`. */
 function renderShortcuts(): void {
   const rows = [...GLOBAL_SHORTCUTS, ...FORMAT_COMMANDS.map((c) => ({ label: c.label, keys: [c.keys] }))];
   byId('shortcut-list').replaceChildren(
@@ -1481,19 +1766,10 @@ const filterCollapsed = new Set<string>();
 let folderListKey: string | null = null;
 
 function refreshPopover(): void {
-  const name = displayName();
-  const renameInput = byId<HTMLInputElement>('rename-input');
-  renameInput.value = name;
-  renameInput.size = Math.min(44, Math.max(18, name.length + 2));
-  byId('location-text').textContent = doc.kind === 'file' ? 'On Disk' : 'Browser Storage';
-  const linkRow = byId('link-row');
-  if (doc.kind === 'file') {
-    const synced = !fileDirty() && saveState !== 'dirty';
-    byId('link-badge').textContent = `${synced ? 'Synced' : 'Linked'} with “${doc.handle.name}”${synced ? ' ✓' : ''}`;
-    linkRow.hidden = false;
-  } else {
-    linkRow.hidden = true;
-  }
+  const synced = doc.kind === 'file' && !fileDirty() && saveState !== 'dirty';
+  byId('location-text').textContent =
+    doc.kind === 'draft' ? 'Browser draft' : `${synced ? 'Synced' : 'Linked'} with “${doc.handle.name}” on disk${synced ? ' ✓' : ''}`;
+  byId('close-file').hidden = doc.kind !== 'file';
   renderSaveError();
   const reopenRow = byId('reopen-row');
   reopenRow.hidden = pendingReopen === null || doc.kind === 'file';
@@ -1508,16 +1784,11 @@ function refreshPopover(): void {
       ? 'Save to a new file; edits then save there'
       : 'Save as a file on disk; the browser draft becomes that file';
   renderDrafts();
-  const drafts = store.list();
-  byId('storage-usage').textContent = `${drafts.length} draft${drafts.length === 1 ? '' : 's'} · ${formatBytes(
-    storageBytes(localStorage),
-  )}`;
-  showRenameHint(popoverRenameHint());
   renderFolder();
   void scanFolder();
 }
 
-/** While a save is failing, the File section says so and offers the fix. */
+/** While a save is failing, the file menu says so and offers the fix. */
 function renderSaveError(): void {
   const row = byId('save-error-row');
   row.hidden = saveState !== 'error';
@@ -1824,7 +2095,7 @@ function renameDraftInline(row: HTMLElement, id: string): void {
   const finish = (save: boolean): void => {
     if (done) return;
     if (save) {
-      const problem = renameDraft(id, input.value);
+      const problem = renameDraft(id, keepExtension(input.value.trim(), draft.name));
       if (problem !== null) {
         input.setCustomValidity(problem);
         input.reportValidity();
@@ -1869,65 +2140,115 @@ function folderHint({ files, needsPermission, truncated }: OpenFolder): string {
   return truncated ? `Showing the first ${MAX_FOLDER_FILES} Markdown files.` : '';
 }
 
-function popoverRenameHint(): string {
-  if (doc.kind !== 'file') return '';
-  if (!('move' in doc.handle)) {
-    return `This browser can’t rename files on disk — renaming only affects the name shown in DraftPane (on disk: “${doc.handle.name}”)`;
-  }
-  return doc.name === doc.handle.name ? '' : `On disk this file is still named “${doc.handle.name}”`;
+/** Menus never get shorter than this to stay clear of a toast. */
+const MIN_MENU_HEIGHT = 200;
+const MAX_MENU_HEIGHT = 640;
+const MAX_SETTINGS_HEIGHT = 720;
+
+/** How far down a menu spanning `left` to `right` may reach: the app's bottom edge, or the toasts if they are in the way. */
+function menuFloor(left: number, right: number): number {
+  const bottom = document.querySelector('.app')!.getBoundingClientRect().bottom - 8;
+  const toasts = byId('toast');
+  if (!toasts.matches(':popover-open')) return bottom;
+  const box = toasts.getBoundingClientRect();
+  return box.left < right && box.right > left ? Math.min(bottom, box.top - 8) : bottom;
 }
-
-
 
 function positionPopover(): void {
   const area = byId('file-area').getBoundingClientRect();
   const width = popover.offsetWidth || 320;
   const left = Math.max(8, Math.min(area.left, window.innerWidth - width - 8));
+  const top = Math.round(area.bottom + 10);
+  const room = menuFloor(left, left + width) - top;
   popover.style.left = `${Math.round(left)}px`;
-  popover.style.top = `${Math.round(area.bottom + 10)}px`;
+  popover.style.top = `${top}px`;
+  popover.style.maxHeight = `${Math.round(Math.min(MAX_MENU_HEIGHT, Math.max(MIN_MENU_HEIGHT, room)))}px`;
+}
+
+/** Says how much is stored, and whether the browser promised to keep it. */
+async function renderStorage(): Promise<void> {
+  const count = store.list().length;
+  const usage = `${count} draft${count === 1 ? '' : 's'}, ${formatBytes(storageBytes(localStorage))}, saved only in this browser.`;
+  byId('storage-usage').textContent = usage;
+  const kept = await storageProtected();
+  if (kept === null) return;
+  byId('storage-usage').textContent = kept
+    ? `${usage} The browser has agreed not to clear them by itself.`
+    : `${usage} It may clear them if space runs low or you stay away for long, so export what matters.`;
 }
 
 function refreshSettingsPopover(): void {
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-mode]')) {
-    option.setAttribute('aria-checked', option.dataset.settingMode === settings.defaultMode ? 'true' : 'false');
+  // The View setting shows what is on screen, which the shortcut may have changed for the session.
+  const chosen: Record<string, string> = { ...pickText(settings), defaultView: currentView };
+  for (const option of settingsPopover.querySelectorAll<HTMLElement>('[data-setting]')) {
+    option.setAttribute('aria-checked', String(chosen[option.dataset.setting!] === option.dataset.value));
   }
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-view]')) {
-    option.setAttribute('aria-checked', option.dataset.settingView === settings.defaultView ? 'true' : 'false');
+  for (const control of settingsPopover.querySelectorAll<HTMLElement>('[data-switch]')) {
+    control.setAttribute('aria-checked', String(settings[control.dataset.switch as SwitchSetting]));
   }
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-reopen]')) {
-    option.setAttribute(
-      'aria-checked',
-      (option.dataset.settingReopen === 'on') === settings.reopenLastFile ? 'true' : 'false',
-    );
-  }
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-smart-lists]')) {
-    option.setAttribute('aria-checked', (option.dataset.settingSmartLists === 'on') === settings.smartLists ? 'true' : 'false');
-  }
+  void renderStorage();
   const installButton = byId<HTMLButtonElement>('install-app');
-  const installStatus = byId('install-status');
-  if (installController.isInstalled) {
-    installButton.textContent = 'Installed';
-    installButton.disabled = true;
-    installStatus.textContent = 'Installed as app';
-  } else if (installController.canPrompt) {
-    installButton.textContent = 'Install App';
-    installButton.disabled = false;
-    installStatus.textContent = 'Ready to install';
-  } else {
-    installButton.textContent = 'Install App';
-    installButton.disabled = false;
-    installStatus.textContent = 'Web App';
+  installButton.textContent = installController.isInstalled ? 'Installed' : 'Install App';
+  installButton.disabled = installController.isInstalled;
+}
+
+type SwitchSetting = 'smartLists' | 'focusMode' | 'reopenLastFile' | 'remoteImages';
+
+function pickText({ textSize, textWidth, defaultMode }: Settings): Record<string, string> {
+  return { textSize, textWidth, defaultMode };
+}
+
+/** Applies a choice from one of the Settings groups. */
+function changeSetting(key: string, value: string): void {
+  switch (key) {
+    case 'textSize':
+      settings.textSize = value as TextSize;
+      applyReading();
+      break;
+    case 'textWidth':
+      settings.textWidth = value as TextWidth;
+      applyReading();
+      break;
+    case 'defaultView':
+      settings.defaultView = value as View;
+      chosenView = null;
+      setView(settings.defaultView);
+      break;
+    case 'defaultMode':
+      // Applies to documents opened from now on, never to the open one.
+      settings.defaultMode = value as DefaultModePreference;
+      chosenMode = null;
+      break;
   }
+  saveSettings(localStorage, settings);
+  refreshSettingsPopover();
+}
+
+function flipSwitch(key: SwitchSetting): void {
+  settings[key] = !settings[key];
+  if (key === 'smartLists') editor.setSmartLists(settings.smartLists);
+  else if (key === 'focusMode') editor.setFocusMode(settings.focusMode);
+  else if (key === 'reopenLastFile' && settings.reopenLastFile) saveReopenDismissed(localStorage, false);
+  else if (key === 'remoteImages') {
+    remoteImagesFor = null;
+    void refreshPreview();
+  }
+  saveSettings(localStorage, settings);
+  refreshSettingsPopover();
 }
 
 function positionSettingsPopover(): void {
   const anchor = settingsButton.getBoundingClientRect();
   const width = settingsPopover.offsetWidth || 320;
-  const height = settingsPopover.offsetHeight || 320;
   const left = Math.max(8, Math.min(anchor.right - width, window.innerWidth - width - 8));
-  const top = Math.max(8, anchor.top - height - 10);
+  const above = anchor.top - 10;
+  const clear = Math.min(above, menuFloor(left, left + width));
+  // No room above the toast (a very short window): cover it rather than vanish.
+  const bottom = clear - 8 >= MIN_MENU_HEIGHT ? clear : above;
+  settingsPopover.style.maxHeight = `${Math.round(Math.min(MAX_SETTINGS_HEIGHT, Math.max(0, bottom - 8)))}px`;
+  const height = settingsPopover.offsetHeight || 320;
   settingsPopover.style.left = `${Math.round(left)}px`;
-  settingsPopover.style.top = `${Math.round(top)}px`;
+  settingsPopover.style.top = `${Math.round(Math.max(8, bottom - height))}px`;
 }
 
 /** Keeps an open popover on its anchor when the window, keyboard or its own content resizes. */
@@ -1958,6 +2279,8 @@ function setupViewport(): void {
   const observer = new ResizeObserver(() => repositionOpenPopovers());
   observer.observe(popover);
   observer.observe(settingsPopover);
+  // Menus make room for toasts.
+  observer.observe(byId('toast'));
 }
 
 // ── Print ─────────────────────────────────────────────────────────────────────
@@ -1977,8 +2300,10 @@ function setupPrint(): void {
     view.className = 'preview print-view';
     printView = view;
     canvas.append(view);
-    void renderMarkdown(editor.text).then((html) => {
-      if (printView === view) view.innerHTML = html;
+    void renderMarkdown(editor.text, { remoteImages: remoteImagesAllowed() }).then((html) => {
+      if (printView !== view) return;
+      view.innerHTML = html;
+      void localImages.show(view, { doc, folder: readableFolder() });
     });
   });
   window.addEventListener('afterprint', () => {
@@ -2093,9 +2418,56 @@ async function openDropped(
 
 // ── Wiring ────────────────────────────────────────────────────────────────────
 
+function setupTitle(): void {
+  byId('title-button').addEventListener('click', editTitle);
+  byId('rename-document').addEventListener('click', editTitle);
+  const input = byId<HTMLInputElement>('title-input');
+  input.addEventListener('input', () => input.setCustomValidity(''));
+  input.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      saveTitle(false);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      endTitleEdit();
+      byId('title-button').focus();
+    }
+  });
+  // Switching to another window is not leaving the field.
+  input.addEventListener('blur', () => {
+    if (document.hasFocus()) saveTitle(true);
+  });
+}
+
+function modalOpen(): boolean {
+  return document.querySelector('dialog[open]') !== null;
+}
+
 function setupChrome(): void {
-  byId('mode-toggle').addEventListener('click', toggleMode);
-  byId('view-toggle').addEventListener('click', toggleView);
+  for (const option of document.querySelectorAll<HTMLElement>('[data-mode-option]')) {
+    option.addEventListener('click', () => chooseMode(option.dataset.modeOption as Mode));
+    option.title = `${option.textContent} (${shortcutLabel('Mod-e', IS_MAC)} switches)`;
+  }
+  const rawChip = byId('raw-chip');
+  rawChip.title = `Back to Formatted (${shortcutLabel('Mod-Shift-e', IS_MAC)})`;
+  rawChip.setAttribute('aria-label', 'Raw view, switch to Formatted');
+  // Back for good, also when Raw came from the View setting.
+  rawChip.addEventListener('click', () => {
+    changeSetting('defaultView', 'formatted');
+    // The button is gone now; focus goes on in the document.
+    focusDocument();
+  });
+  byId('file-button').title = `Files (${shortcutLabel('Mod-Shift-o', IS_MAC)})`;
+  const findButton = byId('find-button');
+  findButton.title = `Find (${shortcutLabel('Mod-f', IS_MAC)})`;
+  findButton.addEventListener('click', () => {
+    if (preview.hidden) editor.openFind();
+    else previewFind.open();
+  });
+  byId('empty-open').addEventListener('click', () => void importFile());
+  setupTitle();
+  setupOutline();
   byId('theme-toggle').addEventListener('click', () => {
     settings.theme = nextTheme();
     applyTheme();
@@ -2112,23 +2484,16 @@ function setupChrome(): void {
 
   popover.addEventListener('toggle', (event: ToggleEvent) => {
     if (event.newState !== 'open') {
-      focusRenameOnOpen = false;
-      // Opened by a shortcut or after "New", the menu has no invoker to hand focus back to.
+      // Opened by a shortcut, the menu has no invoker to hand focus back to.
       const active = document.activeElement;
       if ((active === null || active === document.body) && currentMode === 'write') editor.focus();
       return;
     }
     byId<HTMLInputElement>('file-filter').value = '';
     filterCollapsed.clear();
-    showRenameHint('');
     refreshPopover();
     positionPopover();
-    if (focusRenameOnOpen) {
-      focusRenameOnOpen = false;
-      focusRenameInput();
-    } else {
-      popover.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
-    }
+    popover.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
   });
   const filter = byId<HTMLInputElement>('file-filter');
   filter.addEventListener('input', () => {
@@ -2147,8 +2512,6 @@ function setupChrome(): void {
       for (const other of listRows(list)) other.tabIndex = other === row ? 0 : -1;
     });
   }
-  const renameInput = byId<HTMLInputElement>('rename-input');
-  renameInput.addEventListener('focus', () => selectBaseName(renameInput));
   byId('save-retry').addEventListener('click', () => {
     // Allowing writing needs this click's user activation, so it is requested right here.
     if (doc.kind === 'file') void grantAndSave();
@@ -2163,10 +2526,6 @@ function setupChrome(): void {
     if (currentMode === 'write') editor.focus();
   });
 
-  byId('rename-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    void renameTo(byId<HTMLInputElement>('rename-input').value);
-  });
   byId('change-location').addEventListener('click', () => {
     popover.hidePopover();
     void changeLocation();
@@ -2192,7 +2551,7 @@ function setupChrome(): void {
     void pending;
   });
   byId('open-folder').hidden = !supportsFolderAccess;
-  byId('drop-folder-hint').hidden = !supportsFolderAccess;
+  byId('import-file').title = `Open a file (${shortcutLabel('Mod-o', IS_MAC)}), or drop it onto the window`;
   byId('open-folder').addEventListener('click', () => {
     const pending = chooseFolder();
     popover.hidePopover();
@@ -2207,8 +2566,18 @@ function setupChrome(): void {
   byId('folder-allow').addEventListener('click', () => {
     void allowFolderAccess();
   });
+  byId('export-drafts').addEventListener('click', exportDrafts);
+  const shortcuts = byId<HTMLDialogElement>('shortcuts-dialog');
+  byId('show-shortcuts').addEventListener('click', () => {
+    settingsPopover.hidePopover();
+    shortcuts.showModal();
+  });
+  shortcuts.addEventListener('click', (event) => {
+    // A click on the backdrop lands on the dialog element itself.
+    if (event.target === shortcuts) shortcuts.close();
+  });
   byId('clear-browser').addEventListener('click', () => {
-    popover.hidePopover();
+    settingsPopover.hidePopover();
     void clearBrowser();
   });
 
@@ -2217,38 +2586,11 @@ function setupChrome(): void {
     refreshSettingsPopover();
     positionSettingsPopover();
   });
-  // A new default applies to documents opened from now on, never to the open one.
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-mode]')) {
-    option.addEventListener('click', () => {
-      settings.defaultMode = option.dataset.settingMode as DefaultModePreference;
-      saveSettings(localStorage, settings);
-      chosenMode = null;
-      refreshSettingsPopover();
-    });
+  for (const option of settingsPopover.querySelectorAll<HTMLElement>('[data-setting]')) {
+    option.addEventListener('click', () => changeSetting(option.dataset.setting!, option.dataset.value!));
   }
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-view]')) {
-    option.addEventListener('click', () => {
-      settings.defaultView = option.dataset.settingView as View;
-      saveSettings(localStorage, settings);
-      chosenView = null;
-      refreshSettingsPopover();
-    });
-  }
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-reopen]')) {
-    option.addEventListener('click', () => {
-      settings.reopenLastFile = option.dataset.settingReopen === 'on';
-      if (settings.reopenLastFile) saveReopenDismissed(localStorage, false);
-      saveSettings(localStorage, settings);
-      refreshSettingsPopover();
-    });
-  }
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-smart-lists]')) {
-    option.addEventListener('click', () => {
-      settings.smartLists = option.dataset.settingSmartLists === 'on';
-      editor.setSmartLists(settings.smartLists);
-      saveSettings(localStorage, settings);
-      refreshSettingsPopover();
-    });
+  for (const control of settingsPopover.querySelectorAll<HTMLElement>('[data-switch]')) {
+    control.addEventListener('click', () => flipSwitch(control.dataset.switch as SwitchSetting));
   }
   byId('install-app').addEventListener('click', () => {
     installBanner.hidden = true;
@@ -2281,11 +2623,11 @@ function setupChrome(): void {
       const mod = event.ctrlKey || event.metaKey;
       if (mod && event.shiftKey && !event.altKey && key === 'e') {
         event.preventDefault();
-        toggleView();
+        if (!event.repeat) chooseView(currentView === 'raw' ? 'formatted' : 'raw');
         return;
       }
       // Document shortcuts; none fire over the confirm dialog or on key repeat.
-      const blocked = event.repeat || byId<HTMLDialogElement>('confirm-dialog').open;
+      const blocked = event.repeat || modalOpen();
       if (!mod && event.altKey && event.shiftKey && event.code === 'KeyN') {
         event.preventDefault();
         if (!blocked) void newDraft();
@@ -2317,7 +2659,7 @@ function setupChrome(): void {
         if (blocked) return;
         popover.hidePopover();
         void importFile();
-      } else if (key === 'a' && !(event.target instanceof HTMLInputElement) && !byId<HTMLDialogElement>('confirm-dialog').open) {
+      } else if (key === 'a' && !(event.target instanceof HTMLInputElement) && !modalOpen()) {
         // Select the document only, never the surrounding chrome.
         event.preventDefault();
         if (preview.hidden) editor.selectAll();
@@ -2332,7 +2674,7 @@ function setupChrome(): void {
   window.addEventListener(
     'keydown',
     (event) => {
-      if (byId<HTMLDialogElement>('confirm-dialog').open) return;
+      if (modalOpen()) return;
       const shortcut = findShortcut(event, IS_MAC);
       if (!shortcut) return;
       event.preventDefault();
@@ -2345,6 +2687,15 @@ function setupChrome(): void {
     },
     { capture: true },
   );
+
+  // Escape dismisses the newest toast when nothing else has a use for it: open menus and dialogs
+  // close first, and it never discards an Undo while someone is typing.
+  window.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || modalOpen()) return;
+    if (document.querySelector('.popover:popover-open')) return;
+    if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target instanceof HTMLInputElement)) return;
+    if (dismissLatestToast()) event.preventDefault();
+  });
 
   window.addEventListener('beforeunload', (event) => {
     if (clearingBrowser) return;
@@ -2369,6 +2720,7 @@ function setupChrome(): void {
     if (!watcherActive) void checkExternal();
   });
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') offerInstall();
     if (!watcherActive && document.visibilityState === 'visible') void checkExternal();
   });
 
@@ -2414,11 +2766,13 @@ async function restoreFolderFromLastSession(): Promise<void> {
   const permitted = await ensureWritePermission(handle, false);
   if (folder) return;
   folder = { handle, files: null, truncated: false, currentPath: null, expanded: new Set(), needsPermission: !permitted };
+  refreshLocalImages();
   if (popover.matches(':popover-open')) refreshPopover();
 }
 
 applyTheme();
 setupChrome();
+applyReading();
 installController.register();
 editor.load(store.read(doc.id));
 afterLoad();

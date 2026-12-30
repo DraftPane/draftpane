@@ -29,6 +29,8 @@
   --surface-raised: light-dark(#ffffff, #232327);
   --border: light-dark(#e5e2da, #2e2e33);
   --border-strong: light-dark(#c9c4b8, #3f3f46);
+  /* Edges that identify a control (fields, buttons, switches): 3:1 on every surface. */
+  --border-control: light-dark(#8a8377, #7a7a83);
   --fg: light-dark(#292524, #e7e5e4);
   --fg-muted: light-dark(#6b645f, #a1a1aa);
   --shadow:
@@ -41,6 +43,13 @@
   --danger: light-dark(#dc2626, #f87171);
   --success: light-dark(#16a34a, #4ade80);
   --warning: light-dark(#d97706, #fbbf24);
+
+  /* Code colours, all 4.5:1 or better on `--surface`. */
+  --code-keyword: light-dark(#a21caf, #e879f9);
+  --code-string: light-dark(#15803d, #86efac);
+  --code-number: light-dark(#b45309, #fcd34d);
+  --code-title: light-dark(#1d4ed8, #93c5fd);
+  --code-type: light-dark(#0f766e, #5eead4);
 
   --dot-saved: var(--success);
   --dot-dirty: var(--warning);
@@ -88,6 +97,11 @@ body {
   height: var(--app-height, 100dvh);
 }
 
+.app-header,
+.app > footer {
+  flex: none;
+}
+
 /* ── Topbar ────────────────────────────────────────────────────────────────── */
 
 .topbar {
@@ -111,9 +125,9 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
-  min-width: 0;
-  padding: 5px 11px;
-  margin: -6px -12px;
+  flex: none;
+  padding: 5px 9px;
+  margin-left: -10px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: none;
@@ -139,26 +153,62 @@ body {
   color: var(--bg);
 }
 
-:root:has(#file-popover:popover-open) .file-chevron {
+:root:has(#file-popover:popover-open) .file-button .file-chevron {
   color: inherit;
   transform: rotate(180deg);
 }
 
 /* Points down while the menu is closed and up while it is open. */
-.file-chevron {
-  width: 12px;
-  height: 12px;
+.file-button svg {
+  width: 16px;
+  height: 16px;
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.file-button .file-chevron {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
   color: var(--fg-muted);
   transition: transform 120ms ease;
 }
 
+/* The document's name; pressing it swaps in `.title-input` to rename it. */
+.title-button {
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: text;
+}
+
+.title-button:hover {
+  border-color: var(--border-control);
+  background: var(--surface);
+}
+
+.title-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.title-input {
+  flex: 0 1 auto;
+  width: 28ch;
+  padding: 5px 8px;
+  font-weight: 600;
+}
+
 .file-name {
+  display: block;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -166,12 +216,11 @@ body {
   max-width: 40vw;
 }
 
-/* Sits beside the menu button; the margin clears the button's hover background. */
 .file-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-left: 12px;
+  margin-left: 2px;
   font-size: var(--text-sm);
   color: var(--fg-muted);
   white-space: nowrap;
@@ -213,15 +262,24 @@ body {
   flex: none;
 }
 
-/* Mode and view toggles: styled like the Settings button (no fill until hovered); each shows the
-   current mode or view. Both faces (icon + label) share one grid cell, so the button always fits
-   the wider one and never resizes; the current face is centred and the other keeps its space invisibly. */
-.toggle {
-  display: inline-grid;
-  place-items: center;
-  height: 30px;
+/* Write / Read: both modes stay in view and the current one is filled. */
+.mode-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.mode-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 26px;
   padding: 0 12px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 999px;
   background: none;
   color: var(--fg-muted);
@@ -232,7 +290,7 @@ body {
   cursor: pointer;
 }
 
-.toggle svg {
+.mode-option svg {
   width: 14px;
   height: 14px;
   flex: none;
@@ -243,24 +301,16 @@ body {
   stroke-linejoin: round;
 }
 
-.toggle-face {
-  grid-area: 1 / 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.toggle-face:not([data-current]) {
-  visibility: hidden;
-}
-
-.toggle:hover {
+.mode-option:hover {
   color: var(--fg);
-  background: var(--surface);
-  border-color: var(--border);
 }
 
-.toggle:focus-visible {
+.mode-option[aria-pressed='true'] {
+  background: var(--fg);
+  color: var(--bg);
+}
+
+.mode-option:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -339,7 +389,7 @@ body {
   stroke-linejoin: round;
 }
 
-.toolbar-button:hover {
+.toolbar-button:not([aria-pressed='true'], [data-active]):hover {
   background: var(--surface);
   color: var(--fg);
 }
@@ -352,9 +402,9 @@ body {
 
 .toolbar-button[aria-pressed='true'],
 .toolbar-button[data-active] {
-  background: var(--surface);
-  color: var(--fg);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-text);
 }
 
 /* The command would do nothing at the selection (e.g. bold inside a code block). */
@@ -442,6 +492,94 @@ body {
   background: var(--border);
 }
 
+/* ── Workspace: outline and canvas ─────────────────────────────────────────── */
+
+.workspace {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Docked beside the text on wide screens; over it, from the left, on the rest. */
+.outline {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 240px;
+  padding: 8px 8px 8px max(12px, var(--safe-left));
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  font-size: var(--text-md);
+}
+
+@media (max-width: 899.98px) {
+  .outline {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 25;
+    width: min(300px, 85%);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-pop);
+  }
+}
+
+.outline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 8px;
+}
+
+.outline-header .section-label {
+  margin: 0;
+}
+
+.outline-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.outline .hint {
+  padding: 0 8px;
+}
+
+.outline-item {
+  display: block;
+  width: 100%;
+  padding: 5px 8px 5px calc(8px + var(--depth, 0) * 12px);
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.outline-item:hover {
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.outline-item[aria-current] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.outline-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 /* ── Canvas ────────────────────────────────────────────────────────────────── */
 
 /* Lets `updateEditorWidth()` read the preview's side inset as a resolved length. */
@@ -452,11 +590,14 @@ body {
 }
 
 .canvas {
-  --editor-width: 720px;
+  /* `--column-width` follows the text size and width settings; wide tables and math raise this. */
+  --editor-width: var(--column-width, 640px);
+  --editor-top: 28px;
   /* Space between the text and the column's edge (the editor's; the preview sets its own). */
   --editor-inset: 24px;
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   display: flex;
@@ -470,11 +611,40 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  padding: 28px 0 40px;
 }
 
 .editor-host .cm-editor .cm-content {
   padding-inline: max(var(--editor-inset), (100% - var(--editor-width)) / 2 + var(--editor-inset));
+  padding-bottom: 40px;
+}
+
+/* At the foot of an empty draft; only its button takes clicks, the rest falls through to the editor. */
+.empty-hint {
+  position: absolute;
+  bottom: 16px;
+  max-width: calc(100% - 32px);
+  color: var(--fg-muted);
+  font-size: var(--text-md);
+  text-align: center;
+  pointer-events: none;
+}
+
+.link-button {
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.link-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .preview {
@@ -487,18 +657,20 @@ body {
   padding: clamp(24px, 3.5vw, 40px) max(var(--column-inset), (100% - var(--editor-width)) / 2 + var(--column-inset))
     clamp(40px, 5vw, 64px);
   font-family: var(--font-serif);
-  font-size: clamp(15.5px, 0.45vw + 12px, 18px);
+  font-size: calc(clamp(15.5px, 0.45vw + 12px, 18px) * var(--text-scale, 1));
   line-height: 1.7;
 }
 
-/* Focusable (tabindex -1) so it can be scrolled from the keyboard; only a faint ring when reached by keyboard. */
-.preview:focus {
-  outline: none;
+/* The ring is for people who tab here. Opening a document or switching modes also moves focus here,
+   which `focusQuietly()` marks so nothing is drawn. */
+.preview:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
-.preview:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
-  outline-offset: -2px;
+.preview:focus:not(:focus-visible),
+.preview[data-quiet-focus]:focus {
+  outline: none;
 }
 
 /* Headings focused by an in-document link: the jump itself shows where reading continues. */
@@ -510,7 +682,7 @@ body {
 
 .cm-editor {
   height: 100%;
-  font-size: 15.5px;
+  font-size: calc(15.5px * var(--text-scale, 1));
   color: var(--fg);
   background: transparent;
 }
@@ -520,21 +692,29 @@ body {
 }
 
 /* Read-only Raw view is focusable (tabindex) but has no caret, so show where focus is. */
-:root[data-mode='read'] .cm-editor.cm-focused:has(.cm-content:focus-visible) {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+:root[data-mode='read'] .editor-host:not([data-quiet-focus]) .cm-editor.cm-focused:has(.cm-content:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--accent);
   border-radius: 6px;
 }
 
 .cm-scroller {
-  font-family: var(--font-sans);
-  line-height: 1.7;
   overflow-y: auto;
   overflow-x: hidden;
 }
 
+/* Focus mode (a setting): everything but the paragraph being written steps back. */
+.cm-focus-mode .cm-line {
+  opacity: 0.4;
+  transition: opacity 120ms ease;
+}
+
+.cm-focus-mode .cm-line.cm-focus-line {
+  opacity: 1;
+}
+
 :root[data-view='raw'] .cm-scroller {
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: calc(14px * var(--text-scale, 1));
   line-height: 1.65;
 }
 
@@ -579,7 +759,7 @@ body {
 }
 
 .editor-host .cm-editor .cm-content {
-  padding-top: var(--find-overlap, 0px);
+  padding-top: max(var(--editor-top), var(--find-overlap, 0px));
 }
 
 /* Same for the rendered preview: its top padding grows to clear the panel while find is open. */
@@ -639,9 +819,9 @@ body {
   align-items: center;
   width: 250px;
   max-width: 52vw;
-  height: 26px;
-  padding-right: 2px;
-  border: 1px solid var(--border-strong);
+  height: 28px;
+  padding-right: 1px;
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   background: var(--bg);
 }
@@ -676,8 +856,8 @@ body {
   flex: none;
   align-items: center;
   justify-content: center;
-  height: 22px;
-  min-width: 22px;
+  height: 24px;
+  min-width: 24px;
   padding: 0 4px;
   border: 1px solid transparent;
   border-radius: 4px;
@@ -807,15 +987,30 @@ body {
 }
 
 @media (max-width: 640px) {
+  /* Full width: the field gets a row to itself, the count and buttons the next one. */
   .find-dock {
+    left: 8px;
     right: 8px;
+    max-width: none;
+  }
+
+  .find-rows {
+    flex: 1;
+  }
+
+  .find-row {
+    flex-wrap: wrap;
   }
 
   .find-field {
-    width: 160px;
+    flex: 1 1 100%;
+    min-width: 0;
+    width: auto;
+    max-width: none;
   }
 
   .find-count {
+    flex: 1;
     min-width: 0;
   }
 }
@@ -834,7 +1029,9 @@ body {
 }
 
 /* Only the document's first block starts flush with the top; later headings keep their space. */
-.preview > :first-child {
+.preview > :first-child,
+.preview > .code-block:first-child > pre,
+.preview > .table-scroll:first-child {
   margin-top: 0;
 }
 
@@ -898,6 +1095,127 @@ body {
   font-size: 0.85em;
 }
 
+/* A code block with its language and Copy button (`decoratePreview`). */
+.code-block {
+  margin: 1em 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.preview .code-block pre {
+  margin: 0;
+  border: 0;
+  padding-top: 0;
+}
+
+.code-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 4px 18px;
+  color: var(--fg-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  user-select: none;
+}
+
+.code-copy {
+  min-width: 56px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.code-copy:hover {
+  border-color: var(--border-control);
+  color: var(--fg);
+}
+
+.code-copy:focus-visible,
+.image-placeholder:focus-visible,
+.table-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: var(--fg-muted);
+}
+.hljs-keyword,
+.hljs-literal,
+.hljs-selector-tag,
+.hljs-doctag {
+  color: var(--code-keyword);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-symbol {
+  color: var(--code-string);
+}
+.hljs-number,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-link {
+  color: var(--code-number);
+}
+.hljs-title,
+.hljs-section,
+.hljs-name,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: var(--code-title);
+}
+.hljs-type,
+.hljs-built_in,
+.hljs-attr,
+.hljs-attribute,
+.hljs-params .hljs-type {
+  color: var(--code-type);
+}
+.hljs-deletion {
+  color: var(--danger);
+}
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: 700;
+}
+
+/* Stands in for an image that isn't shown (images.ts); a button when a click loads it. */
+.image-placeholder {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.3em 0.8em;
+  border: 1px dashed var(--border-control);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-family: var(--font-sans);
+  font-size: 0.85em;
+  line-height: 1.5;
+  text-align: start;
+}
+
+button.image-placeholder {
+  cursor: pointer;
+}
+
+button.image-placeholder:hover {
+  border-style: solid;
+  color: var(--fg);
+}
+
 .preview blockquote {
   margin: 1em 0;
   padding: 0.1em 0 0.1em 1.2em;
@@ -926,6 +1244,16 @@ body {
   width: 120px;
 }
 
+/* Tables wider than the page scroll here (`decoratePreview`), so words stay whole. */
+.table-scroll {
+  margin: 1.2em 0;
+  overflow-x: auto;
+}
+
+.preview .table-scroll > table {
+  margin: 0;
+}
+
 .preview table {
   border-collapse: collapse;
   margin: 1.2em 0;
@@ -939,7 +1267,9 @@ body {
   border: 1px solid var(--border-strong);
   padding: 6px 12px;
   text-align: left;
-  overflow-wrap: anywhere;
+  /* Only a word wider than the screen is broken. */
+  max-width: calc(100vw - 48px);
+  overflow-wrap: break-word;
 }
 
 .preview th {
@@ -949,6 +1279,11 @@ body {
 .preview li.task-list-item {
   list-style: none;
   margin-left: -1.4em;
+}
+
+/* Lists inside a task: give back what the task item's own margin took, so they still nest. */
+.preview li.task-list-item > :is(ul, ol) {
+  padding-left: 2.9em;
 }
 
 .preview input[type='checkbox'] {
@@ -1104,7 +1439,8 @@ body {
   position: fixed;
   inset: auto;
   width: min(360px, calc(100vw - 16px));
-  max-height: min(560px, calc(var(--app-height, 100dvh) - 80px));
+  /* positionPopover() and positionSettingsPopover() tighten this to the room there is. */
+  max-height: min(640px, calc(var(--app-height, 100dvh) - 80px));
   overflow-y: auto;
   overflow-x: hidden;
   margin: 0;
@@ -1120,6 +1456,24 @@ body {
   display: block;
 }
 
+/* The lists in the middle scroll between a fixed head and foot; on short screens it all scrolls. */
+.file-popover:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+.menu-head,
+.menu-foot {
+  flex: none;
+}
+
+.menu-lists {
+  flex: 0 1 auto;
+  min-height: 110px;
+  overflow-y: auto;
+  border-block: 1px solid var(--border);
+}
+
 .file-popover {
   width: fit-content;
   min-width: min(320px, calc(100vw - 16px));
@@ -1127,12 +1481,84 @@ body {
 }
 
 .settings-popover {
-  width: min(320px, calc(100vw - 16px));
+  width: min(380px, calc(100vw - 16px));
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.setting-row + .setting-row {
+  margin-top: 8px;
+}
+
+.setting-row + .hint {
+  margin-top: 4px;
+}
+
+.setting-name {
+  flex: none;
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.setting-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.setting-hint {
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border-control);
+  border-radius: 999px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.switch::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--border-control);
+  transition: transform 120ms ease;
+}
+
+.switch[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.switch[aria-checked='true']::before {
+  background: var(--on-accent);
+  transform: translateX(14px);
+}
+
+.switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .setting-group {
   display: flex;
-  width: 100%;
+  flex: 0 1 226px;
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -1144,9 +1570,9 @@ body {
   flex: 1;
   border: 0;
   border-radius: 8px;
-  padding: 5px 8px;
+  padding: 4px 6px;
   font: inherit;
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--fg-muted);
   background: none;
@@ -1164,16 +1590,31 @@ body {
   outline-offset: 1px;
 }
 
-/* Keyboard shortcuts list in Settings (renderShortcuts() in main.ts). */
-.shortcuts summary {
-  cursor: pointer;
+/* Keyboard Shortcuts dialog (renderShortcuts() in main.ts). */
+.shortcuts-dialog {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.shortcuts-dialog .dialog-title {
+  margin: 0;
+}
+
+.shortcut-scroll {
+  max-height: min(60vh, 520px);
+  margin-top: 14px;
+  overflow-y: auto;
+}
+
+.shortcut-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .shortcut-list {
   display: grid;
   grid-template-columns: 1fr auto;
-  gap: 4px 12px;
-  margin: 8px 0 0;
+  gap: 6px 12px;
+  margin: 0;
   font-size: var(--text-md);
 }
 
@@ -1246,7 +1687,7 @@ body {
   flex: 1;
   min-width: 0;
   padding: 7px 10px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-control);
   border-radius: 8px;
   background: var(--bg);
   color: var(--fg);
@@ -1260,7 +1701,7 @@ body {
 
 .btn {
   padding: 7px 14px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-control);
   border-radius: 8px;
   background: var(--surface);
   color: var(--fg);
@@ -1271,7 +1712,7 @@ body {
 }
 
 .btn:hover {
-  border-color: var(--fg-muted);
+  border-color: var(--fg);
 }
 
 .btn:focus-visible {
@@ -1293,12 +1734,6 @@ body {
 .btn-sm {
   padding: 5px 10px;
   font-size: var(--text-sm);
-}
-
-.btn-xs {
-  padding: 3px 8px;
-  font-size: var(--text-xs);
-  border-radius: 6px;
 }
 
 .btn-quiet {
@@ -1351,18 +1786,14 @@ body {
 
 /* Filter above the lists; only shown once there are enough drafts and files to need it. */
 .filter-section {
-  padding-bottom: 4px;
+  margin-top: 10px;
 }
 
 .filter-section .input {
   width: 100%;
 }
 
-.filter-section[hidden] + .section {
-  border-top: 0;
-}
-
-/* A failed save stays visible (with its fix) in the File section until it succeeds. */
+/* A failed save stays visible (with its fix) at the foot of the menu until it succeeds. */
 .error-row {
   margin-bottom: 8px;
   padding: 8px 10px;
@@ -1387,6 +1818,10 @@ body {
 
 .file-actions-row {
   margin-top: 10px;
+}
+
+.menu-head > .file-actions-row {
+  margin-top: 0;
 }
 
 .file-actions-row .btn {
@@ -1488,11 +1923,12 @@ body {
   margin-top: 8px;
 }
 
-.storage-row {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border);
-  font-size: var(--text-sm);
+.storage-usage {
+  margin-top: 0;
+}
+
+.location-text {
+  margin: 0;
 }
 
 .badge {
@@ -1509,9 +1945,6 @@ body {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 200px;
-  overflow-y: auto;
-  overflow-x: hidden;
 }
 
 .draft-item {
@@ -1536,7 +1969,7 @@ body {
   background: var(--bg);
 }
 
-/* The list clips horizontally, so draw the ring inside the row. */
+/* The menu clips, so draw the ring inside the row. */
 .draft-item:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -1848,7 +2281,9 @@ body:has(#install-banner:not([hidden])) .toast-stack {
 
   .find-toggle-replace svg,
   .folder-chevron,
-  .file-chevron {
+  .file-button .file-chevron,
+  .switch::before,
+  .cm-focus-mode .cm-line {
     transition: none;
   }
 }
@@ -1876,8 +2311,39 @@ body:has(#install-banner:not([hidden])) .toast-stack {
     padding: calc(8px + var(--safe-top)) max(12px, var(--safe-right)) 8px max(12px, var(--safe-left));
   }
 
-  .file-name {
-    max-width: 44vw;
+  .topbar {
+    gap: 8px;
+  }
+
+  .file-area {
+    gap: 4px;
+  }
+
+  .controls {
+    gap: 2px;
+  }
+
+  /* While renaming, the name gets the whole bar. */
+  .topbar:has(.title-input:not([hidden])) .controls {
+    display: none;
+  }
+
+  .file-area:has(.title-input:not([hidden])),
+  .title-input {
+    flex: 1;
+  }
+
+  .mode-option svg,
+  .settings-label {
+    display: none;
+  }
+
+  .mode-option {
+    padding: 0 10px;
+  }
+
+  .title-button {
+    padding-inline: 4px;
   }
 
   /* The dot alone shows the save state; the text stays for screen readers, and the full status is in the tooltip. */
@@ -1914,26 +2380,69 @@ body:has(#install-banner:not([hidden])) .toast-stack {
   }
 }
 
+@media (max-width: 360px) {
+  /* The word count alone, so the status bar stays one line. */
+  #stat-time,
+  .statusbar-stats .divider {
+    display: none;
+  }
+}
+
 /* ── Touch screens ─────────────────────────────────────────────────────────── */
 
 /* 44px targets (WCAG 2.5.5 / platform guidance) and 16px inputs so iOS does not zoom on focus. */
 @media (pointer: coarse) {
-  .toggle,
+  .mode-option,
   .setting-option,
   .btn,
   .draft-item,
   .folder-dir,
+  .outline-item,
+  .code-copy,
+  .link-button,
+  .title-button,
+  .file-button,
   .settings-button {
     min-height: 44px;
   }
 
-  #theme-toggle,
+  .icon-button,
+  #settings-button,
   .toolbar-button,
   .draft-delete,
   .find-icon,
+  .find-text-button,
   .find-option {
     min-width: 44px;
     min-height: 44px;
+  }
+
+  .icon-button,
+  #settings-button {
+    justify-content: center;
+  }
+
+  .mode-switch {
+    padding: 0;
+  }
+
+  .find-toggle-replace {
+    min-width: 28px;
+  }
+
+  .find-field {
+    height: 46px;
+  }
+
+  /* A 44px hit area around a switch of normal size. */
+  .switch::after {
+    content: '';
+    position: absolute;
+    inset: -11px -4px;
+  }
+
+  .setting-row:has(.switch) + .setting-row:has(.switch) {
+    margin-top: 12px;
   }
 
   /* A 44px hit area without making the toast itself taller. */
@@ -1946,10 +2455,13 @@ body:has(#install-banner:not([hidden])) .toast-stack {
   }
 
   .input,
-  .find-input,
+  .find-input {
+    font-size: 16px;
+  }
+
   .cm-editor,
   :root[data-view='raw'] .cm-scroller {
-    font-size: 16px;
+    font-size: max(16px, 16px * var(--text-scale, 1));
   }
 
   button {
@@ -1957,8 +2469,10 @@ body:has(#install-banner:not([hidden])) .toast-stack {
   }
 
   .file-button:active,
-  .toggle:active,
-  #theme-toggle:active,
+  .title-button:active,
+  .mode-option:not([aria-pressed='true']):active,
+  .outline-item:active,
+  .code-copy:active,
   .setting-option:not([aria-checked='true']):active,
   .draft-item:active,
   .folder-dir:active,
@@ -1972,6 +2486,52 @@ body:has(#install-banner:not([hidden])) .toast-stack {
   }
 }
 
+/* ── Short screens ─────────────────────────────────────────────────────────── */
+
+/* A phone on its side, a keyboard taking half the screen, or 400% zoom: the bars give way to the text. */
+@media (max-height: 480px) {
+  .topbar {
+    padding-block: calc(2px + var(--safe-top)) 2px;
+  }
+
+  .format-toolbar {
+    padding-block: 2px;
+  }
+
+  .statusbar {
+    padding-block: 0 var(--safe-bottom);
+  }
+
+  .canvas {
+    --editor-top: 10px;
+  }
+
+  .editor-host .cm-editor .cm-content {
+    padding-bottom: 12px;
+  }
+
+  .preview {
+    padding-top: max(10px, var(--find-overlap, 0px));
+    padding-bottom: 20px;
+  }
+
+  .empty-hint {
+    display: none;
+  }
+}
+
+@media (max-height: 480px) and (pointer: coarse) {
+  .mode-option,
+  .title-button,
+  .file-button,
+  .settings-button,
+  #settings-button,
+  .icon-button,
+  .toolbar-button {
+    min-height: 34px;
+  }
+}
+
 /* ── High contrast ─────────────────────────────────────────────────────────── */
 
 /* Forced colours drop backgrounds and box shadows, which carry the selected and focus states. */
@@ -1980,6 +2540,8 @@ body:has(#install-banner:not([hidden])) .toast-stack {
   :root:has(#settings-popover:popover-open) #settings-button,
   .toolbar-button[aria-pressed='true'],
   .toolbar-button[data-active],
+  .mode-option[aria-pressed='true'],
+  .switch[aria-checked='true'],
   .setting-option[aria-checked='true'] {
     forced-color-adjust: none;
     background: Highlight;
@@ -1987,6 +2549,7 @@ body:has(#install-banner:not([hidden])) .toast-stack {
     outline: 2px solid Highlight;
   }
 
+  .outline-item[aria-current],
   .draft-item[aria-current='true'] {
     outline: 1px solid CanvasText;
     outline-offset: -1px;
@@ -1997,7 +2560,7 @@ body:has(#install-banner:not([hidden])) .toast-stack {
     border: 1px solid CanvasText;
   }
 
-  :root[data-mode='read'] .cm-editor.cm-focused:has(.cm-content:focus-visible) {
+  :root[data-mode='read'] .editor-host:not([data-quiet-focus]) .cm-editor.cm-focused:has(.cm-content:focus-visible) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
@@ -2027,9 +2590,11 @@ body:has(#install-banner:not([hidden])) .toast-stack {
     height: auto;
   }
 
-  .topbar,
-  .format-toolbar,
-  .statusbar,
+  .app-header,
+  .app > footer,
+  .outline,
+  .empty-hint,
+  .code-tools,
   .find-dock,
   .toast-stack,
   .toast,
@@ -2042,6 +2607,7 @@ body:has(#install-banner:not([hidden])) .toast-stack {
   }
 
   .app,
+  .workspace,
   .canvas {
     display: block;
     height: auto;
@@ -2054,6 +2620,21 @@ body:has(#install-banner:not([hidden])) .toast-stack {
     overflow: visible;
     padding: 0;
     font-size: 11.5pt;
+  }
+
+  /* Paper can't scroll: a wide table breaks words instead. */
+  .table-scroll {
+    overflow: visible;
+  }
+
+  .preview th,
+  .preview td {
+    max-width: none;
+    overflow-wrap: anywhere;
+  }
+
+  .preview .code-block pre {
+    padding-top: 14px;
   }
 
   .preview pre,
