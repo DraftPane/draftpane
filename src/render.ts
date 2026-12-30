@@ -659,6 +659,19 @@ export async function renderMarkdown(source: string, { remoteImages = true }: Re
       console.error('DraftPane: could not load code highlighting, showing plain code', error);
     }
   }
+  return toHtml(tokens, env, remoteImages);
+}
+
+/**
+ * `renderMarkdown` for when there is no time to load anything (printing): math shows as source and
+ * code without colours unless KaTeX and the highlighter are already here.
+ */
+export function renderMarkdownNow(source: string, { remoteImages = true }: RenderOptions = {}): string {
+  const env = renderEnv();
+  return toHtml(markdown.parse(source, env), env, remoteImages);
+}
+
+function toHtml(tokens: Token[], env: MathRenderEnv, remoteImages: boolean): string {
   highlightBudget = HIGHLIGHT_LIMIT;
   const html = markdown.renderer.render(tokens, markdown.options, env);
   let sanitized: string;

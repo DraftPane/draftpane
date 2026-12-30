@@ -13,15 +13,23 @@ export const REMOTE_SRC_ATTR = 'data-dp-remote-src';
 export type SourceKind = 'local' | 'remote' | 'inline';
 
 /** Tidies a URL the way the browser's parser does before reading it. */
-const tidy = (src: string): string => src.replace(/[\t\n\r]/g, '').trim();
+const tidy = (src: string): string => src.replace(/^[\0- ]+|[\0- ]+$/g, '').replace(/[\t\n\r]/g, '');
 
-/** Where an image address points: beside the document, on another site, or neither (`data:`, empty). */
+/** A made-up page address, for telling with the browser's own parser whether a URL leaves the page's site. */
+const SOME_PAGE = new URL('https://page.invalid/');
+
+/** Where an image address points: beside the document, on another site, or neither (`data:`, empty, invalid). */
 export function sourceKind(src: string): SourceKind {
+  let target: URL;
+  try {
+    target = new URL(src, SOME_PAGE);
+  } catch {
+    return 'inline';
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') return 'inline';
   const url = tidy(src);
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
-  if (scheme !== undefined) return scheme === 'http' || scheme === 'https' ? 'remote' : 'inline';
-  // Browsers read backslashes as slashes, so `\\host` is another site too.
-  if (/^[\\/]{2}/.test(url)) return 'remote';
+  // `https:pic.png` stays on an https page's site but names another host on an http one.
+  if (target.origin !== SOME_PAGE.origin || /^https?:/i.test(url)) return 'remote';
   return url === '' || url.startsWith('#') || url.startsWith('?') ? 'inline' : 'local';
 }
 

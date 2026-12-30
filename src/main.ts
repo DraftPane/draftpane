@@ -2,7 +2,7 @@ import 'katex/dist/katex.min.css';
 import './styles.css';
 
 import { MarkdownEditor } from './editor';
-import { anchorTarget, documentHeadings, renderMarkdown, taskTick, type Heading } from './render';
+import { anchorTarget, documentHeadings, renderMarkdown, renderMarkdownNow, taskTick, type Heading } from './render';
 import { previewSelectionLine, previewTopLine, previewVisibleLines, scrollPreviewTo, scrollPreviewToLine } from './scroll-sync';
 import { countWords, readingLabel, wordsLabel } from './stats';
 import { debounce } from './debounce';
@@ -1116,10 +1116,7 @@ async function checkExternal(): Promise<void> {
   try {
     if (editor.text === target.savedText) {
       // Clean editor: adopt the disk version without interrupting the user.
-      target.savedText = text;
-      editor.load(text, true);
-      void refreshPreview();
-      setSaveState('saved');
+      adoptDiskText(target, text);
     } else {
       await resolveExternal(target, text);
     }
@@ -1139,8 +1136,17 @@ async function resolveExternal(target: FileDoc, diskText: string): Promise<void>
   });
   if (choice === 'alternate' && !keepCopy(target)) return keepMyVersion(target, diskText);
   if (choice === 'cancel') return keepMyVersion(target, diskText);
-  target.savedText = diskText;
-  editor.load(diskText, true);
+  adoptDiskText(target, diskText);
+}
+
+/** Shows the version now on disk, and everything drawn from the text with it. */
+function adoptDiskText(target: FileDoc, text: string): void {
+  target.savedText = text;
+  editor.load(text, true);
+  docWords = null;
+  updateStats();
+  updateEmptyHint();
+  refreshOutline();
   void refreshPreview();
   setSaveState('saved');
 }
@@ -2300,10 +2306,18 @@ function setupPrint(): void {
     view.className = 'preview print-view';
     printView = view;
     canvas.append(view);
-    void renderMarkdown(editor.text, { remoteImages: remoteImagesAllowed() }).then((html) => {
-      if (printView !== view) return;
+    const source = editor.text;
+    const options = { remoteImages: remoteImagesAllowed() };
+    const show = (html: string): void => {
       view.innerHTML = html;
       void localImages.show(view, { doc, folder: readableFolder() });
+    };
+    // The browser takes the page as this handler leaves it, so nothing may be waited for. Math or
+    // code colours not loaded yet follow if there is still time, and are ready for the next print.
+    const now = renderMarkdownNow(source, options);
+    show(now);
+    void renderMarkdown(source, options).then((html) => {
+      if (printView === view && html !== now) show(html);
     });
   });
   window.addEventListener('afterprint', () => {

@@ -31,6 +31,7 @@ describe('image sources', () => {
     '<img src="a.png" srcset="https://evil.test/2.png 2x">',
     '<picture><source srcset="https://evil.test/b.png"><img alt=""></picture>',
     '<video src="https://evil.test/v.mp4" poster="https://evil.test/p.png"></video>',
+    '<video poster="&#1;https://evil.test/p.png"></video>',
     '<audio src="https://evil.test/a.mp3"></audio>',
     '<table background="https://evil.test/b.png"><tr><td>x</td></tr></table>',
     '<p style="background: url(https://evil.test/b.png)">x</p>',
