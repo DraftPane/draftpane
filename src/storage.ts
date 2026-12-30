@@ -17,6 +17,8 @@ export type ThemePreference = 'system' | 'light' | 'dark';
 export type Mode = 'read' | 'write';
 export type DefaultModePreference = 'auto' | Mode;
 export type View = 'formatted' | 'raw';
+export type TextSize = 'small' | 'normal' | 'large';
+export type TextWidth = 'narrow' | 'normal' | 'wide';
 export type AppInstallState = 'installed' | 'denied_by_user';
 
 export interface Settings {
@@ -27,6 +29,14 @@ export interface Settings {
   reopenLastFile: boolean;
   /** Enter continues lists, Tab nests list items, a URL pasted over text makes a link. */
   smartLists: boolean;
+  textSize: TextSize;
+  textWidth: TextWidth;
+  /** Images from other sites load with the document; off, each waits for a click. */
+  remoteImages: boolean;
+  /** Write mode dims everything but the paragraph being written. */
+  focusMode: boolean;
+  /** The outline panel is open (on screens wide enough to dock it). */
+  outline: boolean;
 }
 
 /** Every DraftPane key starts with this; `index.html` reads the settings key before first paint. */
@@ -36,6 +46,7 @@ const SETTINGS_KEY = `${STORAGE_PREFIX}settings`;
 const APP_INSTALL_KEY = `${STORAGE_PREFIX}app_install`;
 const REOPEN_DISMISSED_KEY = `${STORAGE_PREFIX}reopen_dismissed`;
 const OFFLINE_READY_KEY = `${STORAGE_PREFIX}offline_ready`;
+const PERSIST_ASKED_KEY = `${STORAGE_PREFIX}persist_asked`;
 /** Encoded draft body (see `draft-codec.ts`). */
 const contentKey = (id: string) => `${STORAGE_PREFIX}body:${id}`;
 /** Plain-text draft body written before v0.4.3; migrated to `contentKey` on load. */
@@ -285,6 +296,11 @@ const DEFAULT_SETTINGS: Settings = {
   defaultView: 'formatted',
   reopenLastFile: true,
   smartLists: true,
+  textSize: 'normal',
+  textWidth: 'normal',
+  remoteImages: true,
+  focusMode: false,
+  outline: false,
 };
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -298,6 +314,10 @@ export function loadSettings(storage: Storage): Settings {
   } catch {
     // Corrupt settings fall back to defaults.
   }
+  const flag = (key: 'reopenLastFile' | 'smartLists' | 'remoteImages' | 'focusMode' | 'outline'): boolean => {
+    const value: unknown = stored[key];
+    return typeof value === 'boolean' ? value : DEFAULT_SETTINGS[key];
+  };
   return {
     theme: oneOf(stored.theme, ['system', 'light', 'dark'], DEFAULT_SETTINGS.theme),
     defaultMode: oneOf(stored.defaultMode, ['auto', 'read', 'write'], DEFAULT_SETTINGS.defaultMode),
@@ -306,9 +326,13 @@ export function loadSettings(storage: Storage): Settings {
       ['formatted', 'raw'],
       DEFAULT_SETTINGS.defaultView,
     ),
-    reopenLastFile:
-      typeof stored.reopenLastFile === 'boolean' ? stored.reopenLastFile : DEFAULT_SETTINGS.reopenLastFile,
-    smartLists: typeof stored.smartLists === 'boolean' ? stored.smartLists : DEFAULT_SETTINGS.smartLists,
+    reopenLastFile: flag('reopenLastFile'),
+    smartLists: flag('smartLists'),
+    textSize: oneOf(stored.textSize, ['small', 'normal', 'large'], DEFAULT_SETTINGS.textSize),
+    textWidth: oneOf(stored.textWidth, ['narrow', 'normal', 'wide'], DEFAULT_SETTINGS.textWidth),
+    remoteImages: flag('remoteImages'),
+    focusMode: flag('focusMode'),
+    outline: flag('outline'),
   };
 }
 
@@ -350,6 +374,25 @@ export function saveOfflineReadyShown(storage: Storage): void {
     storage.setItem(OFFLINE_READY_KEY, '1');
   } catch {
     // The notice is a convenience; a full quota must not break the editor.
+  }
+}
+
+/** Whether this browser held DraftPane data before; read it before creating a `DraftStore`. */
+export function hasVisited(storage: Storage): boolean {
+  return storage.getItem(INDEX_KEY) !== null;
+}
+
+/** When the browser was last asked to protect the drafts from being cleared, or null. */
+export function loadPersistAsked(storage: Storage): number | null {
+  const asked = Number(storage.getItem(PERSIST_ASKED_KEY));
+  return asked > 0 ? asked : null;
+}
+
+export function savePersistAsked(storage: Storage, when: number): void {
+  try {
+    storage.setItem(PERSIST_ASKED_KEY, String(when));
+  } catch {
+    // Remembering is a convenience; a full quota must not break the editor.
   }
 }
 

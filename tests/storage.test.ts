@@ -373,13 +373,18 @@ describe('draft naming helpers', () => {
 describe('settings', () => {
   it('round-trips through storage', () => {
     const storage = freshStorage();
-    saveSettings(storage, { theme: 'dark', defaultMode: 'read', defaultView: 'raw', reopenLastFile: false, smartLists: false });
+    saveSettings(storage, { theme: 'dark', defaultMode: 'read', defaultView: 'raw', reopenLastFile: false, smartLists: false, textSize: 'large', textWidth: 'wide', remoteImages: false, focusMode: true, outline: true });
     expect(loadSettings(storage)).toEqual({
       theme: 'dark',
       defaultMode: 'read',
       defaultView: 'raw',
       reopenLastFile: false,
       smartLists: false,
+      textSize: 'large',
+      textWidth: 'wide',
+      remoteImages: false,
+      focusMode: true,
+      outline: true,
     });
   });
 
@@ -403,7 +408,7 @@ describe('settings', () => {
     const storage = freshStorage();
     storage.setItem(
       'draftpane:settings',
-      JSON.stringify({ theme: 'blue', defaultMode: 'split', defaultView: 'raw' }),
+      JSON.stringify({ theme: 'blue', defaultMode: 'split', defaultView: 'raw', textSize: 'huge', textWidth: 3, remoteImages: 'no' }),
     );
     expect(loadSettings(storage)).toEqual({
       theme: 'system',
@@ -411,6 +416,11 @@ describe('settings', () => {
       defaultView: 'raw',
       reopenLastFile: true,
       smartLists: true,
+      textSize: 'normal',
+      textWidth: 'normal',
+      remoteImages: true,
+      focusMode: false,
+      outline: false,
     });
   });
 
@@ -423,6 +433,11 @@ describe('settings', () => {
       defaultView: 'raw',
       reopenLastFile: true,
       smartLists: true,
+      textSize: 'normal',
+      textWidth: 'normal',
+      remoteImages: true,
+      focusMode: false,
+      outline: false,
     });
   });
 });

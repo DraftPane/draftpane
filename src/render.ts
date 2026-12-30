@@ -1,6 +1,7 @@
 import MarkdownIt, { type StateBlock, type StateCore, type StateInline, type Token } from 'markdown-it';
 import deflist from 'markdown-it-deflist';
 import DOMPurify from 'dompurify';
+import { LOCAL_SRC_ATTR, REMOTE_SRC_ATTR, sourceKind } from './images';
 import { markMath } from './math-mark';
 
 type Katex = (typeof import('katex'))['default'];
@@ -21,6 +22,45 @@ function loadKatex(): Promise<Katex> {
     },
   );
   return katexLoading;
+}
+
+type Highlighter = (typeof import('highlight.js/lib/common'))['default'];
+
+/** Code colouring, fetched like KaTeX: only once a document has a code block that names its language. */
+let highlighter: Highlighter | null = null;
+let highlighterLoading: Promise<Highlighter> | null = null;
+
+function loadHighlighter(): Promise<Highlighter> {
+  highlighterLoading ??= import('highlight.js/lib/common').then(
+    (module) => (highlighter = module.default),
+    (error: unknown) => {
+      highlighterLoading = null;
+      throw error;
+    },
+  );
+  return highlighterLoading;
+}
+
+/** Characters of code coloured per render; what comes after stays plain, so huge documents stay quick. */
+const HIGHLIGHT_LIMIT = 200_000;
+let highlightBudget = 0;
+const PLAIN_LANGUAGES = new Set(['', 'text', 'txt', 'plain', 'plaintext']);
+
+function fenceLanguage(info: string): string {
+  return (markdown.utils.unescapeAll(info).trim().split(/\s+/)[0] ?? '').toLowerCase();
+}
+
+/** Code as coloured HTML, or '' to leave it to markdown-it (which escapes it). */
+function highlightCode(code: string, info: string): string {
+  const language = fenceLanguage(info);
+  if (!highlighter || PLAIN_LANGUAGES.has(language) || !highlighter.getLanguage(language)) return '';
+  if (code.length > highlightBudget) return '';
+  highlightBudget -= code.length;
+  return highlighter.highlight(code, { language, ignoreIllegals: true }).value;
+}
+
+function containsCode(tokens: Token[]): boolean {
+  return tokens.some((token) => token.type === 'fence' && !PLAIN_LANGUAGES.has(fenceLanguage(token.info)));
 }
 
 function containsMath(tokens: Token[]): boolean {
@@ -333,6 +373,26 @@ function headingIds(state: StateCore): void {
   }
 }
 
+export interface Heading {
+  level: number;
+  text: string;
+  /** Its source line, 0-based, as in the preview's `data-line`. */
+  line: number;
+}
+
+/** The document's headings in order, for the outline; ones without text are left out. */
+export function documentHeadings(source: string): Heading[] {
+  const tokens = markdown.parse(source, renderEnv());
+  const headings: Heading[] = [];
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token.type !== 'heading_open' || !token.map) continue;
+    const text = inlineText(tokens[i + 1]!.children ?? []).trim();
+    if (text !== '') headings.push({ level: Number(token.tag.slice(1)), text, line: token.map[0] });
+  }
+  return headings;
+}
+
 /** Prefix DOMPurify gives ids and names (`SANITIZE_NAMED_PROPS`), as GitHub does. */
 export const USER_CONTENT_PREFIX = 'user-content-';
 
@@ -381,7 +441,7 @@ function renderKatexSlot(latex: string, displayMode: boolean, env: MathRenderEnv
 
 // `breaks`: a single newline is a line break, as in the editor, rather than CommonMark's soft
 // break, which the browser collapses to a space and runs consecutive lines together.
-const markdown = new MarkdownIt({ html: true, linkify: true, typographer: true, breaks: true });
+const markdown = new MarkdownIt({ html: true, linkify: true, typographer: true, breaks: true, highlight: highlightCode });
 markdown.use(deflist);
 markdown.block.ruler.before('deflist', 'deflist_term_boundary', deflistTermBoundary, {
   alt: ['paragraph', 'reference', 'blockquote'],
@@ -524,17 +584,66 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 });
 
+/** Attributes that name something to fetch. */
+const URL_ATTRIBUTES = new Set(['src', 'poster', 'background', 'data', 'href', 'xlink:href']);
+/** Attributes that are only ever text. */
+const TEXT_ATTRIBUTES = new Set(['alt', 'title', 'id', 'class', 'cite', 'name', 'label', 'placeholder', 'summary', 'value']);
+/** CSS that fetches something other than a part of this page or inline data; escapes could spell any of it. */
+const CSS_FETCH = /\\|image-set|url\(\s*["']?\s*(?!["'\s]|#|data:)/i;
+
+/** True while sanitizing a document whose images from other sites are held back. */
+let holdRemote = false;
+
+/** Removes every attribute of `node` that would fetch something from another site. */
+function dropRemote(node: Element): void {
+  const link = node.localName === 'a' || node.localName === 'area';
+  for (const { name, value } of [...node.attributes]) {
+    if (TEXT_ATTRIBUTES.has(name) || name.startsWith('aria-') || name.startsWith('data-')) continue;
+    if (link && (name === 'href' || name === 'xlink:href')) continue;
+    if (name === 'srcset' || (URL_ATTRIBUTES.has(name) ? sourceKind(value) === 'remote' : CSS_FETCH.test(value))) {
+      node.removeAttribute(name);
+    }
+  }
+}
+
 /**
- * Markdown → sanitized HTML, safe to assign to innerHTML. Resolves without loading KaTeX
- * unless the document contains math.
+ * Relative image paths never reach the page, where they would be fetched from DraftPane's own
+ * site: `LocalImages` reads them from the opened folder. Images from other sites are held back
+ * the same way, for `decoratePreview`, when the user turned them off.
  */
-export async function renderMarkdown(source: string): Promise<string> {
-  const env: MathRenderEnv = {
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  node.removeAttribute(LOCAL_SRC_ATTR);
+  node.removeAttribute(REMOTE_SRC_ATTR);
+  const src = node.tagName === 'IMG' ? node.getAttribute('src') : null;
+  const kind = src === null ? 'inline' : sourceKind(src);
+  if (kind === 'local' || (kind === 'remote' && holdRemote)) {
+    node.setAttribute(kind === 'local' ? LOCAL_SRC_ATTR : REMOTE_SRC_ATTR, src!);
+    node.removeAttribute('src');
+    node.removeAttribute('srcset');
+  }
+  if (holdRemote) dropRemote(node);
+});
+
+function renderEnv(): MathRenderEnv {
+  return {
     nonce: `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`,
     slots: [],
     macros: {},
     unclosedFromBySrc: new Map(),
   };
+}
+
+export interface RenderOptions {
+  /** Whether images (and anything else) from other sites may load. */
+  remoteImages?: boolean;
+}
+
+/**
+ * Markdown → sanitized HTML, safe to assign to innerHTML. Resolves without loading KaTeX
+ * unless the document contains math, or the highlighter unless it contains code in a named language.
+ */
+export async function renderMarkdown(source: string, { remoteImages = true }: RenderOptions = {}): Promise<string> {
+  const env = renderEnv();
   const tokens = markdown.parse(source, env);
   if (!katex && containsMath(tokens)) {
     try {
@@ -543,7 +652,36 @@ export async function renderMarkdown(source: string): Promise<string> {
       console.error('DraftPane: could not load KaTeX, showing math as source', error);
     }
   }
-  const sanitized = DOMPurify.sanitize(markdown.renderer.render(tokens, markdown.options, env), { SANITIZE_NAMED_PROPS: true });
+  if (!highlighter && containsCode(tokens)) {
+    try {
+      await loadHighlighter();
+    } catch (error) {
+      console.error('DraftPane: could not load code highlighting, showing plain code', error);
+    }
+  }
+  return toHtml(tokens, env, remoteImages);
+}
+
+/**
+ * `renderMarkdown` for when there is no time to load anything (printing): math shows as source and
+ * code without colours unless KaTeX and the highlighter are already here.
+ */
+export function renderMarkdownNow(source: string, { remoteImages = true }: RenderOptions = {}): string {
+  const env = renderEnv();
+  return toHtml(markdown.parse(source, env), env, remoteImages);
+}
+
+function toHtml(tokens: Token[], env: MathRenderEnv, remoteImages: boolean): string {
+  highlightBudget = HIGHLIGHT_LIMIT;
+  const html = markdown.renderer.render(tokens, markdown.options, env);
+  let sanitized: string;
+  holdRemote = !remoteImages;
+  try {
+    // A <style> element can import from anywhere, so it goes when other sites are held back.
+    sanitized = DOMPurify.sanitize(html, { SANITIZE_NAMED_PROPS: true, FORBID_TAGS: remoteImages ? [] : ['style'] });
+  } finally {
+    holdRemote = false;
+  }
   if (env.slots.length === 0) return sanitized;
   const placeholder = new RegExp(`<(?:div|span) data-dp-math="${env.nonce}-(\\d+)"><\\/(?:div|span)>`, 'g');
   return sanitized.replace(placeholder, (_, index: string) => env.slots[Number(index)] ?? '');

@@ -23,12 +23,16 @@ export interface InstallController {
   register(): void;
   promptInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'>;
   dismissPrompt(): void;
+  /** Shows the install banner if the app can be installed and it was not offered or refused yet. */
+  offerInstall(): void;
 }
 
 export interface InstallControllerOptions {
   storage: Storage;
   onAvailabilityChange: () => void;
   onPromptOnLoad: () => void;
+  /** Whether the browser's install event may show the banner right away (a returning visitor). */
+  offerOnLoad: boolean;
   onInstalled: () => void;
   /** A new service worker took over a page an older one controlled; the page runs stale code. */
   onUpdate: () => void;
@@ -46,6 +50,7 @@ export function createInstallController(options: InstallControllerOptions): Inst
   let deferredPrompt: BeforeInstallPromptEvent | null = null;
   let installed = isStandaloneMode();
   let registered = false;
+  let offered = false;
 
   const persistState = (state: AppInstallState): void => {
     saveAppInstallState(options.storage, state);
@@ -62,14 +67,18 @@ export function createInstallController(options: InstallControllerOptions): Inst
     }
   };
 
+  const offerInstall = (): void => {
+    if (offered || deferredPrompt === null || isStandaloneMode() || loadAppInstallState(options.storage) !== null) return;
+    offered = true;
+    options.onPromptOnLoad();
+  };
+
   const handleBeforeInstallPrompt = (event: BeforeInstallPromptEvent): void => {
     event.preventDefault();
     deferredPrompt = event;
     installed = false;
     options.onAvailabilityChange();
-    if (!isStandaloneMode() && loadAppInstallState(options.storage) === null) {
-      options.onPromptOnLoad();
-    }
+    if (options.offerOnLoad) offerInstall();
   };
 
   const handleAppInstalled = (): void => {
@@ -84,6 +93,8 @@ export function createInstallController(options: InstallControllerOptions): Inst
     get isInstalled(): boolean {
       return installed || isStandaloneMode();
     },
+
+    offerInstall,
 
     register(): void {
       if (registered) return;

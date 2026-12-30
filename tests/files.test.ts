@@ -4,6 +4,7 @@ import {
   chooseFileFallback,
   createUntitledFile,
   filenameProblem,
+  keepExtension,
   listMarkdownFiles,
   pickFileToOpen,
   setupLaunchQueue,
@@ -19,6 +20,21 @@ function attachFiles(input: HTMLInputElement, files: File[]): void {
     configurable: true,
   });
 }
+
+describe('keepExtension', () => {
+  it.each([
+    ['x', 'a.md', 'x.md'],
+    ['x', 'a.txt', 'x.txt'],
+    ['x.markdown', 'a.md', 'x.markdown'],
+    ['v1.2', 'a.md', 'v1.2.md'],
+    ['Trip. ', 'a.md', 'Trip.md'],
+    ['x', 'README', 'x'],
+    ['', 'a.md', ''],
+    ['..', 'a.md', '..'],
+  ])('%j over %j becomes %j', (typed, previous, expected) => {
+    expect(keepExtension(typed, previous)).toBe(expected);
+  });
+});
 
 describe('pickFileToOpen', () => {
   const originalShowOpenFilePicker = window.showOpenFilePicker;
