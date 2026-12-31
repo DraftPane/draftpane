@@ -41,14 +41,19 @@ npm run preview    # serve dist/ locally
 
 Requires Node 22+ (see `.node-version`).
 
-## Deploying (Cloudflare Pages)
+## Deploying (Cloudflare Workers)
 
 The repo contains a `wrangler.jsonc` (static-assets Worker config, output `dist/`), so a
-push to `main` deploys automatically once the Pages project is connected:
+push to `main` deploys automatically through Workers Builds:
 
 - **Build command:** `npm run build`
 - **Build output directory:** `dist`
 - **Node version:** 22 (detected via `.node-version`)
+
+The Worker serves both `draftpane.app` and `draftpane.houlton.dev`, listed under `routes` in
+`wrangler.jsonc`. Every deploy replaces the Worker's domains with that list, so change them there
+and not in the Cloudflare dashboard. Browser storage is separate for each address: drafts saved on
+one do not appear on the other.
 
 Manual deploy from a machine with Cloudflare credentials:
 

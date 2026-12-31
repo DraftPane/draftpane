@@ -91,7 +91,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
 - `npm run preview`: Serves `dist/` bundle locally to inspect production output.
 - `npm test`: Runs Vitest test suite once (`vitest run`).
 - `npm run typecheck`: Runs strict TypeScript checking without emitting code (`tsc --noEmit`).
-- `npm run deploy`: Builds and deploys static assets to Cloudflare Pages via Wrangler (`npm run build && wrangler deploy`).
+- `npm run deploy`: Builds and deploys static assets to Cloudflare Workers via Wrangler (`npm run build && wrangler deploy`).
 - `npx vitest`: Runs Vitest in interactive watch mode during development.
 - `npx vitest run tests/storage.test.ts`: Executes a single test suite.
 
@@ -146,7 +146,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
 - `package.json`: Project metadata, scripts, engine restrictions (`node >=22.12`), and dependencies.
 - `vite.config.ts`: Vite bundler configuration (`build.target: 'es2022'`, service worker plugin) and Vitest configuration (`test.environment: 'happy-dom'`).
 - `tsconfig.json`: Strict TypeScript compiler configuration.
-- `wrangler.jsonc`: Cloudflare Pages / Workers static assets deployment configuration.
+- `wrangler.jsonc`: Cloudflare Workers static assets deployment configuration. `routes` is the complete list of custom domains (`draftpane.app`, `draftpane.houlton.dev`); a deploy detaches any domain missing from it. Browser storage is per address, so removing `draftpane.houlton.dev` would strand the drafts saved there.
 - `index.html`: Main HTML entry point, containing semantic DOM structure, popover, dialog, and pre-paint theme script.
 
 ## Runtime/Tooling Preferences
