@@ -56,6 +56,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `src/outline.ts`: the outline's heading list (`Outline`, `currentHeading`).
   - `src/export.ts`: `zipDrafts` (Export All Drafts). `src/protect.ts`: `protectStorage` (asks for persistent storage after the first saved writing, at most monthly) and `storageProtected`.
   - `src/ui.ts`: DOM query helper (`byId`), `IS_MAC`, `radioGroup` (arrow keys + roving tabindex for `role="radio"` groups), `<dialog>` modal wrappers (`chooseDialog` with an optional third choice, `confirmDialog`; danger dialogs focus Cancel), toasts (`notify`: a `popover="manual"` stack in the top layer holding at most one toast per slot (message, action, undo), Escape dismisses the newest outside text fields, announced via `#toast-status`, lifted above `#install-banner`), time/byte formatters.
+  - `src/move.ts`: Moving from `OLD_ORIGIN` to `NEW_ORIGIN`: `MoveSender` (old page) and `receiveMove` (new page, opened at `/#move`) talk over `postMessage`, checking both window and origin; `moveOffer` decides what `#move-banner` offers. `DraftStore.importMoved` saves all drafts or none and never changes existing ones (`DraftMeta.source` makes repeats add nothing). Wired up at the end of `main.ts` (`setupMoveBanner()` / `setupMoveIn()`); inert on any other origin, localhost included.
   - `src/pwa.ts`: Install banner (at once for returning visitors, otherwise via `offerInstall()` after something was saved) and service worker registration: "DraftPane was updated" Reload toast on `controllerchange` (only when a controller existed), one-time "Ready to work offline", `registration.update()` when the tab becomes visible.
   - `src/stats.ts`: Text metrics (`countWords`, `readingMinutes`, `wordsLabel`, `readingLabel`).
   - `src/debounce.ts`: Debounce scheduler interface (`schedule`, `flush`, `cancel`, `pending`).
@@ -81,6 +82,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `tests/preview-find.test.ts`: Preview text flattening and DOM range mapping, find-only panel, block boundaries, math skipped, regex, seeding, focus restore, re-indexing.
   - `tests/images.test.ts` / `tests/render-resources.test.ts`: relative image paths and lifecycles; nothing fetched from other sites when remote images are off, code colouring, headings.
   - `tests/ui.test.ts`, `tests/export.test.ts`, `tests/outline.test.ts`, `tests/preview-decor.test.ts`: toast slots, draft zip and storage protection, outline list, preview controls.
+  - `tests/move.test.ts`: Move handshake on both sides (origin and window checks, timeouts, failures), payload validation, banner offers.
   - `tests/loading.test.ts`: Loading overlay timing: the 1 s threshold, loads ending just under it, superseded loads, cancel, idempotent `done`, naming the current load.
   - `tests/stats.test.ts`: Word counting edge cases (links, HTML tags, hyphens, task markers), labels, and reading time heuristics.
 - `public/`: Static web assets (favicons, SVG icon, apple-touch-icon, maskable icon).
@@ -116,6 +118,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `localStorage` key schema:
     - `draftpane:settings`: JSON UI settings (`theme`, `defaultMode`, `defaultView`, `reopenLastFile`, `smartLists`).
     - `draftpane:drafts`: JSON index (`{ activeId: string, drafts: DraftMeta[] }`; `DraftMeta.userNamed` is inferred from the name for indexes saved before it existed).
+    - `draftpane:move`: Old address only, JSON `{ movedAt, snoozedUntil }`.
     - `draftpane:offline_ready`: `"1"` once the "Ready to work offline" toast was shown.
     - `draftpane:body:<id>`: Encoded body of an individual draft (`src/draft-codec.ts`). Pre-0.4.3 plain-text `draftpane:draft:<id>` bodies are migrated on load.
   - IndexedDB schema: `draftpane` database, `handles` object store, key `active-file` holding `{ handle, name }` and key `active-folder` holding the open folder's `FileSystemDirectoryHandle`.

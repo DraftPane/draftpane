@@ -10,9 +10,15 @@ import {
   DraftStore,
   clearBrowserData,
   hasVisited,
+  isDefaultSettings,
+  isIndexKey,
+  isMoveKey,
+  loadMoveState,
   loadReopenDismissed,
   loadSettings,
+  parseSettings,
   resolveModeForContent,
+  saveMoveState,
   saveReopenDismissed,
   saveSettings,
   storageBytes,
@@ -20,6 +26,7 @@ import {
   type DefaultModePreference,
   type DraftMeta,
   type Mode,
+  type MovedDraft,
   type Settings,
   type TextSize,
   type TextWidth,
@@ -67,7 +74,8 @@ import { Outline } from './outline';
 import { zipDrafts } from './export';
 import { protectStorage, storageProtected } from './protect';
 import { LoadingIndicator } from './loading';
-import { IS_MAC, byId, chooseDialog, confirmDialog, dismissLatestToast, focusQuietly, formatBytes, notify, radioGroup, timeAgo } from './ui';
+import { MoveSender, NEW_ORIGIN, OLD_ORIGIN, SNOOZE_MS, moveOffer, receiveMove, type MoveFailure, type MoveOffer, type MovePayload } from './move';
+import { IS_MAC, byId, chooseDialog, announce, confirmDialog, dismissLatestToast, focusQuietly, formatBytes, notify, radioGroup, timeAgo } from './ui';
 
 interface DraftDoc {
   kind: 'draft';
@@ -227,6 +235,8 @@ const installController = createInstallController({
   offerOnLoad: returningVisitor,
   onAvailabilityChange: () => refreshSettingsPopover(),
   onPromptOnLoad: () => {
+    // No use installing an app that is moving away.
+    if (location.origin === OLD_ORIGIN) return;
     installBanner.hidden = false;
   },
   onInstalled: () => {
@@ -391,6 +401,7 @@ function saveDraft(): void {
       askedForProtection = true;
       void protectStorage(localStorage);
     }
+    refreshMoveBanner();
   } catch (error) {
     setSaveState('error', describeError(error));
     reportSaveFailure();
@@ -2784,6 +2795,233 @@ async function restoreFolderFromLastSession(): Promise<void> {
   if (popover.matches(':popover-open')) refreshPopover();
 }
 
+// ── Moving to the new address ─────────────────────────────────────────────────
+
+const NEW_HOST = new URL(NEW_ORIGIN).host;
+const OLD_HOST = new URL(OLD_ORIGIN).host;
+
+type MoveStep = MoveOffer | 'export' | 'moving' | 'stalled' | 'blocked' | 'failed';
+const MOVE_TEXT: Record<MoveStep, { title: string; detail: string; action: string }> = {
+  ask: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Bring your drafts and settings with you.', action: 'Move My Drafts' },
+  changed: { title: `DraftPane has moved to ${NEW_HOST}.`, detail: 'You have edited drafts here since you moved them.', action: 'Move My Drafts' },
+  link: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Start there to keep your drafts in one place.', action: `Open ${NEW_HOST}` },
+  done: { title: `Your drafts are on ${NEW_HOST}.`, detail: 'The copies here stay as a backup.', action: `Open ${NEW_HOST}` },
+  export: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Export your drafts here, then open them there.', action: 'Export All Drafts' },
+  moving: { title: 'Moving your drafts…', detail: 'Keep this tab open.', action: 'Moving…' },
+  stalled: {
+    title: `${NEW_HOST} hasn’t answered.`,
+    detail: 'Your drafts are still here. Try again, or use Export All Drafts in Settings.',
+    action: 'Try Again',
+  },
+  blocked: { title: 'Your browser blocked the new tab.', detail: 'Allow pop-ups for this site, then try again.', action: 'Try Again' },
+  failed: { title: 'Your drafts couldn’t be moved.', detail: '', action: 'Try Again' },
+};
+const MOVE_FAILURES: Record<MoveFailure, string> = {
+  full: `There isn’t enough browser storage for them on ${NEW_HOST}. Nothing was moved.`,
+  invalid: 'Reload both tabs and try again. Nothing was moved.',
+  unknown: 'Nothing was moved, and they are still here.',
+};
+
+const moveBanner = byId('move-banner');
+let moveState = loadMoveState(localStorage);
+/** What a move in this session is doing, or how it went wrong; null shows the standing offer. */
+let moveStep: Extract<MoveStep, 'moving' | 'stalled' | 'blocked' | 'failed'> | null = null;
+let moveFailure: MoveFailure = 'unknown';
+/** Drafts the last move left behind because their stored text is damaged. */
+let damagedDrafts = 0;
+let moveSender: MoveSender | null = null;
+
+/** The banner's current step, or null to hide it. */
+function currentMoveStep(): MoveStep | null {
+  if (moveStep) return moveStep;
+  const { movedAt } = moveState;
+  const drafts = store.list();
+  const offer = moveOffer({
+    state: moveState,
+    now: Date.now(),
+    changed: movedAt !== null && drafts.some((d) => d.updatedAt > movedAt && !isBlankDraft(d.id)),
+    worthMoving: !isDefaultSettings(settings) || drafts.some((d) => !isBlankDraft(d.id)),
+  });
+  // An iOS Home Screen app opens other sites in a view with storage of its own, so a move would miss.
+  const homeScreenApp = (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return homeScreenApp && (offer === 'ask' || offer === 'changed') ? 'export' : offer;
+}
+
+function refreshMoveBanner(): void {
+  if (!moveSender) return;
+  const step = currentMoveStep();
+  const hadFocus = moveBanner.contains(document.activeElement);
+  moveBanner.hidden = step === null;
+  if (step === null) {
+    if (hadFocus) byId('file-button').focus();
+    return;
+  }
+  if (moveBanner.dataset.state === step) return;
+  moveBanner.dataset.state = step;
+  const { title, detail, action } = MOVE_TEXT[step];
+  const left = damagedDrafts === 1 ? '1 draft here is damaged and wasn’t moved.' : `${damagedDrafts} drafts here are damaged and weren’t moved.`;
+  const warn = step === 'done' && damagedDrafts > 0;
+  byId('move-title').textContent = title;
+  const detailText = byId('move-detail');
+  detailText.textContent = step === 'failed' ? MOVE_FAILURES[moveFailure] : warn ? left : detail;
+  detailText.toggleAttribute('data-important', warn);
+  const button = byId('move-action');
+  button.textContent = action;
+  button.setAttribute('aria-disabled', String(step === 'moving'));
+  const later = byId('move-later');
+  later.textContent = step === 'done' ? 'Hide' : 'Later';
+  later.hidden = step === 'moving';
+  if (moveStep || step === 'done') announce(`${title} ${detailText.textContent}`);
+}
+
+function setMoveStep(step: typeof moveStep): void {
+  moveStep = step;
+  // The same step can come back with another reason, so always redraw it.
+  delete moveBanner.dataset.state;
+  refreshMoveBanner();
+}
+
+/** Everything saved here, read when the new page asks for it. */
+function moveSnapshot(): MovePayload {
+  const flushed = flushDraft();
+  store.adopt();
+  damagedDrafts = 0;
+  const drafts: MovedDraft[] = [];
+  for (const { id, name, updatedAt, userNamed } of store.list()) {
+    if (isBlankDraft(id) && store.readStrict(id) !== null) continue;
+    const open = doc.kind === 'draft' && doc.id === id;
+    // Edits that could not be saved here (storage is full) can still move, as a newer version.
+    if (open && !flushed) {
+      drafts.push({ id, name, updatedAt: Date.now(), userNamed, text: editor.text });
+      continue;
+    }
+    const text = store.readStrict(id);
+    if (text === null) damagedDrafts++;
+    else if (text !== undefined) drafts.push({ id, name, updatedAt, userNamed, text });
+  }
+  return { drafts, activeId: store.active.id, settings: { ...settings } };
+}
+
+function onMoveAction(): void {
+  switch (currentMoveStep()) {
+    case 'moving':
+    case null:
+      return;
+    case 'export':
+      exportDrafts();
+      return;
+    case 'link':
+    case 'done':
+      window.open(NEW_ORIGIN, '_blank', 'noopener');
+      return;
+    default:
+      setMoveStep(moveSender?.start() ? 'moving' : 'blocked');
+  }
+}
+
+function snoozeMove(): void {
+  moveState = { ...moveState, snoozedUntil: Date.now() + SNOOZE_MS };
+  saveMoveState(localStorage, moveState);
+  setMoveStep(null);
+}
+
+/** At the old address: the banner, and handing the drafts over. */
+function setupMoveBanner(): void {
+  if (location.origin !== OLD_ORIGIN) return;
+  moveSender = new MoveSender({
+    snapshot: moveSnapshot,
+    onDone: (movedAt) => {
+      moveState = { movedAt, snoozedUntil: null };
+      saveMoveState(localStorage, moveState);
+      setMoveStep(null);
+    },
+    onFailed: (reason) => {
+      moveFailure = reason;
+      setMoveStep('failed');
+    },
+    onStalled: () => setMoveStep('stalled'),
+  });
+  byId('move-action').addEventListener('click', onMoveAction);
+  byId('move-later').addEventListener('click', snoozeMove);
+  window.addEventListener('storage', (event) => {
+    if (!isMoveKey(event.key)) return;
+    moveState = loadMoveState(localStorage);
+    refreshMoveBanner();
+  });
+  refreshMoveBanner();
+}
+
+/** At the new address: takes the drafts in when the old one opened this page to hand them over. */
+function setupMoveIn(): void {
+  if (location.origin !== NEW_ORIGIN) return;
+  // Another tab may take in a move; without this, the next save here would drop those drafts from the list.
+  const adoptMoved = (): void => {
+    store.adopt(true);
+    if (popover.matches(':popover-open')) refreshPopover();
+  };
+  window.addEventListener('storage', (event) => {
+    if (isIndexKey(event.key)) adoptMoved();
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) adoptMoved();
+  });
+
+  let added = 0;
+  let ids = new Map<string, string>();
+  let newSettings = false;
+  receiveMove({
+    save: (payload) => {
+      try {
+        ({ added, ids } = store.importMoved(payload.drafts));
+      } catch (error) {
+        return error instanceof DOMException && error.name === 'QuotaExceededError' ? 'full' : 'unknown';
+      }
+      // Settings already changed here win over the ones from the old address.
+      const moved = parseSettings(payload.settings);
+      newSettings = isDefaultSettings(settings) && !isDefaultSettings(moved);
+      if (newSettings) {
+        Object.assign(settings, moved);
+        saveSettings(localStorage, settings);
+      }
+      return null;
+    },
+    onSaved: ({ activeId }) => {
+      if (newSettings) applyMovedSettings();
+      showMovedDraft(ids.get(activeId) ?? ids.values().next().value);
+      if (popover.matches(':popover-open')) refreshPopover();
+      if (added > 0) notify(`Moved ${added} draft${added === 1 ? '' : 's'} from ${OLD_HOST}`);
+      else notify(ids.size > 0 ? 'Your drafts were already here' : newSettings ? `Moved your settings from ${OLD_HOST}` : 'There was nothing new to move');
+      if (ids.size === 0) return;
+      wroteSomething = true;
+      askedForProtection = true;
+      void protectStorage(localStorage);
+      offerInstall();
+    },
+    onFailed: (reason) => notify(`Your drafts couldn’t be moved. ${MOVE_FAILURES[reason]}`),
+    onNoAnswer: () => notify(`Your drafts haven’t arrived. Go back to ${OLD_HOST} and choose Move My Drafts again.`),
+  });
+}
+
+function applyMovedSettings(): void {
+  applyTheme();
+  applyReading();
+  editor.setSmartLists(settings.smartLists);
+  editor.setFocusMode(settings.focusMode);
+  restoreOutline();
+  remoteImagesFor = null;
+  void refreshPreview();
+  if (settingsPopover.matches(':popover-open')) refreshSettingsPopover();
+}
+
+/** Opens a moved draft in place of the blank one a first visit starts with, never over something in use. */
+function showMovedDraft(id: string | undefined): void {
+  if (id === undefined || doc.kind !== 'draft' || doc.id === id || titleEdit !== null || !isBlankDraft(doc.id)) return;
+  const blank = doc.id;
+  saveDraftSoon.cancel();
+  showDraft(id);
+  store.remove(blank);
+}
+
 applyTheme();
 setupChrome();
 applyReading();
@@ -2796,3 +3034,5 @@ setupLaunchQueue(async (handle) => {
 });
 void restoreFileFromLastSession();
 void restoreFolderFromLastSession();
+setupMoveBanner();
+setupMoveIn();

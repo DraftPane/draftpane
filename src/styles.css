@@ -102,6 +102,38 @@ body {
   flex: none;
 }
 
+/* ── Moving to the new address ─────────────────────────────────────────────── */
+
+.move-banner {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 16px;
+  padding: 8px max(20px, var(--safe-right)) 8px max(20px, var(--safe-left));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: var(--text-md);
+  line-height: 1.4;
+}
+
+.move-banner p {
+  margin: 0;
+}
+
+.move-banner-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.move-banner [aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* ── Topbar ────────────────────────────────────────────────────────────────── */
 
 .topbar {
@@ -2373,6 +2405,11 @@ body:has(#install-banner:not([hidden])) .toast-stack {
     padding: 6px max(12px, var(--safe-right)) calc(6px + var(--safe-bottom)) max(12px, var(--safe-left));
   }
 
+  /* The buttons say enough; a problem keeps its explanation. */
+  .move-banner:is([data-state='ask'], [data-state='link'], [data-state='done']) #move-detail:not([data-important]) {
+    display: none;
+  }
+
   .install-banner {
     right: max(12px, var(--safe-right));
     left: max(12px, var(--safe-left));
@@ -2592,6 +2629,7 @@ body:has(#install-banner:not([hidden])) .toast-stack {
 
   .app-header,
   .app > footer,
+  .move-banner,
   .outline,
   .empty-hint,
   .code-tools,

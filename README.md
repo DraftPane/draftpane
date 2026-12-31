@@ -55,6 +55,12 @@ The Worker serves both `draftpane.app` and `draftpane.houlton.dev`, listed under
 and not in the Cloudflare dashboard. Browser storage is separate for each address: drafts saved on
 one do not appear on the other.
 
+DraftPane is moving to `draftpane.app`. A banner at the old address opens the new one and hands the
+drafts and settings over inside the browser (`src/move.ts`). The old copies stay as a backup, and
+moving again only adds what changed. Disk-file and folder links can't cross addresses, so files
+have to be opened again once. Don't redirect the old address: drafts nobody moved yet can only be
+reached there.
+
 Manual deploy from a machine with Cloudflare credentials:
 
 ```bash
@@ -67,12 +73,13 @@ All `localStorage` keys are namespaced `draftpane:*`:
 
 | Key | Contents |
 | --- | --- |
-| `draftpane:drafts` | Index: `{"activeId", "drafts":[{"id","name","updatedAt","userNamed"}]}` |
+| `draftpane:drafts` | Index: `{"activeId", "drafts":[{"id","name","updatedAt","userNamed","source"?}]}`; `source` marks a draft moved from the old address |
 | `draftpane:body:<id>` | One draft's body: raw-deflated and packed 15 bits per UTF-16 character (plain text when that is shorter); plain-text `draftpane:draft:<id>` keys from older versions are migrated on load |
 | `draftpane:settings` | `{"theme","defaultMode","defaultView","reopenLastFile","smartLists","textSize","textWidth","remoteImages","focusMode","outline"}` |
 | `draftpane:persist_asked` | When the browser was last asked to protect the drafts (ms timestamp) |
 | `draftpane:app_install` | `"installed"` or `"denied_by_user"` |
 | `draftpane:reopen_dismissed` | `"1"` when the launch reopen prompt was dismissed |
+| `draftpane:move` | Old address only: `{"movedAt","snoozedUntil"}`, when the drafts were last moved and until when the banner stays hidden (ms timestamps) |
 | `draftpane:offline_ready` | `"1"` once the "Ready to work offline" toast has been shown |
 | IDB `draftpane` store | Remembered disk-file and folder handles for session restore |
 
