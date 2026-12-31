@@ -1,12 +1,12 @@
 {
   "name": "draftpane",
   "private": true,
-  "version": "0.13.0",
+  "version": "0.13.1",
   "type": "module",
   "description": "Minimalist client-side Markdown viewer and editor",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ahoulton/draftpane.git"
+    "url": "git+https://github.com/draftpane/draftpane.git"
   },
   "engines": {
     "node": ">=22.12"

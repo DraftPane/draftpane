@@ -50,16 +50,14 @@ push to `main` deploys automatically through Workers Builds:
 - **Build output directory:** `dist`
 - **Node version:** 22 (detected via `.node-version`)
 
-The Worker serves both `draftpane.app` and `draftpane.houlton.dev`, listed under `routes` in
-`wrangler.jsonc`. Every deploy replaces the Worker's domains with that list, so change them there
-and not in the Cloudflare dashboard. Browser storage is separate for each address: drafts saved on
-one do not appear on the other.
+The Worker serves `draftpane.app`, listed under `routes` in `wrangler.jsonc`. Every deploy replaces
+the Worker's domains with that list, so change them there and not in the Cloudflare dashboard.
 
-DraftPane is moving to `draftpane.app`. A banner at the old address opens the new one and hands the
-drafts and settings over inside the browser (`src/move.ts`). The old copies stay as a backup, and
-moving again only adds what changed. Disk-file and folder links can't cross addresses, so files
-have to be opened again once. Don't redirect the old address: drafts nobody moved yet can only be
-reached there.
+The old address, `draftpane.houlton.dev`, serves the
+[migration page](https://github.com/draftpane/migration-page), a separate Worker. Browser storage is
+separate for each address, so drafts saved there can only be moved from there: don't redirect it.
+The page hands them to `receiveMove` in `src/move.ts`, so the messages there must keep working for
+as long as it is up. Moving again only adds what changed.
 
 Manual deploy from a machine with Cloudflare credentials:
 

@@ -5,11 +5,9 @@
   "workers_dev": false,
   "compatibility_date": "2026-11-23",
   // Each deploy makes this the complete list: a domain left out is detached from the Worker.
-  // Keep the houlton.dev address, because drafts saved there can only be reached from there.
-  "routes": [
-    { "pattern": "draftpane.app", "custom_domain": true },
-    { "pattern": "draftpane.houlton.dev", "custom_domain": true }
-  ],
+  // draftpane.houlton.dev belongs to the migration page (draftpane/migration-page). Adding it here
+  // would take it back, and people could no longer move their drafts from it.
+  "routes": [{ "pattern": "draftpane.app", "custom_domain": true }],
   "observability": {
     "enabled": true
   },
