@@ -2,7 +2,7 @@
 
 A minimalist, client-side Markdown viewer and editor. No backend, no accounts, no telemetry — drafts live in your browser, disk files open straight from the File System Access API, and everything renders locally.
 
-Live at [draftpane.houlton.dev](https://draftpane.houlton.dev).
+Live at [draftpane.app](https://draftpane.app).
 
 ## Features
 
