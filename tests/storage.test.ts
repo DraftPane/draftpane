@@ -3,18 +3,23 @@ import {
   DEFAULT_DRAFT_NAME,
   DraftStore,
   clearBrowserData,
+  isDefaultSettings,
   loadAppInstallState,
+  loadMoveState,
   loadReopenDismissed,
   loadSettings,
   headingName,
   isUntitledName,
   nextUntitledName,
   resolveModeForContent,
+  parseSettings,
   saveAppInstallState,
+  saveMoveState,
   saveReopenDismissed,
   saveSettings,
   storageBytes,
   uniqueName,
+  type MovedDraft,
 } from '../src/storage';
 
 function freshStorage(): Storage {
@@ -506,5 +511,181 @@ describe('clearBrowserData / storageBytes', () => {
     const storage = freshStorage();
     new DraftStore(storage);
     expect(storageBytes(storage)).toBeGreaterThan(0);
+  });
+});
+
+describe('importMoved', () => {
+  const moved = (id: string, text: string, over: Partial<MovedDraft> = {}): MovedDraft => ({
+    id,
+    name: `${id}.md`,
+    updatedAt: 1000,
+    userNamed: true,
+    text,
+    ...over,
+  });
+
+  it('adds drafts with their names and dates, leaving the active draft alone', () => {
+    const storage = freshStorage();
+    const store = new DraftStore(storage);
+    const active = store.active.id;
+    const result = store.importMoved([moved('a', 'one'), moved('b', 'two \ud800', { userNamed: false, updatedAt: 7 })]);
+    expect(result).toEqual({ added: 2, ids: new Map([['a', 'a'], ['b', 'b']]) });
+    const reloaded = new DraftStore(storage);
+    expect(reloaded.active.id).toBe(active);
+    expect(reloaded.read('a')).toBe('one');
+    expect(reloaded.read('b')).toBe('two \ud800');
+    expect(reloaded.get('b')).toMatchObject({ name: 'b.md', updatedAt: 7, userNamed: false });
+  });
+
+  it('adds nothing the second time, even after the moved draft was edited here', () => {
+    const storage = freshStorage();
+    const store = new DraftStore(storage);
+    store.importMoved([moved('a', 'one')]);
+    store.write('a', 'edited here');
+    const again = new DraftStore(storage).importMoved([moved('a', 'one')]);
+    expect(again.added).toBe(0);
+    expect(again.ids.get('a')).toBe('a');
+    expect(new DraftStore(storage).read('a')).toBe('edited here');
+  });
+
+  it('adds a newer version from the old address beside the one here, once', () => {
+    const store = new DraftStore(freshStorage());
+    store.importMoved([moved('a', 'one')]);
+    const newer = moved('a', 'two', { updatedAt: 2000 });
+    const id = store.importMoved([newer]).ids.get('a')!;
+    expect(id).not.toBe('a');
+    expect(store.read('a')).toBe('one');
+    expect(store.read(id)).toBe('two');
+    expect(store.get(id)?.name).toBe('a-2.md');
+    expect(store.importMoved([newer]).added).toBe(0);
+  });
+
+  it('tells versions apart by their text, not their edit time', () => {
+    const store = new DraftStore(freshStorage());
+    store.importMoved([moved('a', 'one')]);
+    expect(store.importMoved([moved('a', 'one', { updatedAt: 9000 })]).added).toBe(0);
+    expect(store.importMoved([moved('a', 'edited in another tab')]).added).toBe(1);
+  });
+
+  it('saves settings with the drafts, or neither', () => {
+    const dark = parseSettings({ theme: 'dark' });
+    const roomy = freshStorage();
+    new DraftStore(roomy).importMoved([], dark);
+    expect(loadSettings(roomy)).toEqual(dark);
+
+    const tight = limitedStorage(1500);
+    const store = new DraftStore(tight);
+    saveSettings(tight, parseSettings({}));
+    expect(() => store.importMoved([moved('b', incompressible(3000))], dark)).toThrow('full');
+    expect(loadSettings(tight).theme).toBe('system');
+
+    const full = limitedStorage(250);
+    const packed = new DraftStore(full);
+    expect(() => packed.importMoved([], dark)).toThrow('full');
+    expect(full.getItem('draftpane:settings')).toBeNull();
+  });
+
+  it('brings back a moved draft that was deleted here', () => {
+    const store = new DraftStore(freshStorage());
+    store.importMoved([moved('a', 'one')]);
+    store.remove('a');
+    expect(store.importMoved([moved('a', 'one')]).added).toBe(1);
+    expect(store.read('a')).toBe('one');
+  });
+
+  it('keeps a name clear of drafts here, but not of the blank first draft', () => {
+    const store = new DraftStore(freshStorage());
+    store.create('notes.md', 'mine');
+    const { ids } = store.importMoved([moved('a', 'x', { name: DEFAULT_DRAFT_NAME }), moved('b', 'y', { name: 'notes.md' })]);
+    expect(store.get(ids.get('a')!)?.name).toBe(DEFAULT_DRAFT_NAME);
+    expect(store.get(ids.get('b')!)?.name).toBe('notes-2.md');
+  });
+
+  it('saves nothing at all when the drafts do not fit', () => {
+    const storage = limitedStorage(1500);
+    const store = new DraftStore(storage);
+    const keys = (): string[] => Array.from({ length: storage.length }, (_, i) => `${storage.key(i)}=${storage.getItem(storage.key(i)!)}`).sort();
+    const before = keys();
+    expect(() => store.importMoved([moved('a', 'small'), moved('b', incompressible(3000))])).toThrow('full');
+    expect(keys()).toEqual(before);
+    expect(store.list()).toHaveLength(1);
+  });
+});
+
+describe('adopt', () => {
+  it('keeps drafts another tab saved, except ones deleted here', () => {
+    const storage = freshStorage();
+    const here = new DraftStore(storage);
+    const doomed = here.create('doomed.md', 'x');
+    const there = new DraftStore(storage);
+    const added = there.create('added.md', 'y');
+    here.remove(doomed.id);
+    there.rename(added.id, 'added.md');
+    here.adopt();
+    expect(here.has(added.id)).toBe(true);
+    expect(here.has(doomed.id)).toBe(false);
+  });
+
+  it('takes newer names and edit times, never older ones', () => {
+    const storage = freshStorage();
+    const here = new DraftStore(storage);
+    const id = here.create('a.md', 'x').id;
+    vi.useFakeTimers({ now: Date.now() + 1000 });
+    const there = new DraftStore(storage);
+    there.write(id, 'newer');
+    there.rename(id, 'renamed.md');
+    const { updatedAt } = there.get(id)!;
+    here.adopt();
+    expect(here.get(id)).toMatchObject({ name: 'renamed.md', updatedAt });
+    vi.advanceTimersByTime(1000);
+    here.write(id, 'newest');
+    there.rename(id, 'stale.md');
+    here.adopt();
+    expect(here.get(id)!.updatedAt).toBeGreaterThan(updatedAt);
+    vi.useRealTimers();
+  });
+});
+
+describe('addCopy', () => {
+  it('saves a version under a free name without opening it', () => {
+    const storage = freshStorage();
+    const store = new DraftStore(storage);
+    const active = store.active.id;
+    store.addCopy('a.md', 'one');
+    const copy = store.addCopy('a.md', 'two');
+    expect(copy.name).toBe('a-2.md');
+    expect(new DraftStore(storage).read(copy.id)).toBe('two');
+    expect(store.active.id).toBe(active);
+  });
+});
+
+describe('readStrict', () => {
+  it('tells damaged and missing drafts apart', () => {
+    const storage = freshStorage();
+    const store = new DraftStore(storage);
+    storage.setItem('draftpane:body:bad', '?junk');
+    expect(store.readStrict('bad')).toBeNull();
+    expect(store.readStrict('gone')).toBeUndefined();
+    expect(store.readStrict(store.active.id)).toBe('');
+  });
+});
+
+describe('moving settings and state', () => {
+  it('recognises untouched settings and validates untrusted ones', () => {
+    expect(isDefaultSettings(loadSettings(freshStorage()))).toBe(true);
+    const parsed = parseSettings({ theme: 'dark', textSize: 'giant', remoteImages: false });
+    expect(parsed).toMatchObject({ theme: 'dark', textSize: 'normal', remoteImages: false });
+    expect(isDefaultSettings(parsed)).toBe(false);
+    for (const junk of [null, undefined, 'x', 3]) expect(isDefaultSettings(parseSettings(junk))).toBe(true);
+  });
+
+  it('remembers the move and shrugs off junk', () => {
+    const storage = freshStorage();
+    saveMoveState(storage, { movedAt: 5, snoozedUntil: null });
+    expect(loadMoveState(storage)).toEqual({ movedAt: 5, snoozedUntil: null });
+    for (const junk of ['null', '{', '"x"', '{"movedAt":"5"}']) {
+      storage.setItem('draftpane:move', junk);
+      expect(loadMoveState(storage)).toEqual({ movedAt: null, snoozedUntil: null });
+    }
   });
 });

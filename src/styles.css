@@ -102,6 +102,39 @@ body {
   flex: none;
 }
 
+/* ── Moving to the new address ─────────────────────────────────────────────── */
+
+.move-banner {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 16px;
+  padding: 8px max(20px, var(--safe-right)) 8px max(20px, var(--safe-left));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: var(--text-md);
+  line-height: 1.4;
+}
+
+.move-banner p {
+  max-width: 720px;
+  margin: 0;
+}
+
+.move-banner-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.move-banner [aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* ── Topbar ────────────────────────────────────────────────────────────────── */
 
 .topbar {
@@ -2592,6 +2625,7 @@ body:has(#install-banner:not([hidden])) .toast-stack {
 
   .app-header,
   .app > footer,
+  .move-banner,
   .outline,
   .empty-hint,
   .code-tools,

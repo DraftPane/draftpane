@@ -60,6 +60,15 @@
         <div id="format-toolbar" class="format-toolbar" role="toolbar" aria-label="Formatting" aria-controls="editor"></div>
       </header>
 
+      <!-- Shown only at DraftPane's old address (src/move.ts). -->
+      <div id="move-banner" class="move-banner" role="region" aria-label="DraftPane is moving" hidden>
+        <p><strong id="move-title"></strong> <span id="move-detail"></span></p>
+        <div class="move-banner-actions">
+          <button type="button" id="move-later" class="btn">Later</button>
+          <button type="button" id="move-action" class="btn btn-primary"></button>
+        </div>
+      </div>
+
       <div class="workspace">
         <nav id="outline" class="outline" aria-label="Outline" hidden>
           <div class="outline-header">

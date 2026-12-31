@@ -1,4 +1,5 @@
 import { decodeDraft, encodeDraft } from './draft-codec';
+import type { MoveState } from './move';
 
 export interface DraftMeta {
   readonly id: string;
@@ -6,6 +7,30 @@ export interface DraftMeta {
   updatedAt: number;
   /** The name was chosen by the user (renamed or imported); headings never replace it. */
   userNamed: boolean;
+  /** Set on drafts moved from the old address: which draft this was there, and what it said then. */
+  source?: DraftSource;
+}
+
+interface DraftSource {
+  id: string;
+  /** `textHash` of the text as it was moved. Edit times can't tell: two tabs may overwrite each other's. */
+  hash: string;
+}
+
+/** A draft on its way from the old address (see `move.ts`). */
+export interface MovedDraft {
+  id: string;
+  name: string;
+  updatedAt: number;
+  userNamed: boolean;
+  text: string;
+}
+
+export interface MoveResult {
+  /** Drafts added now; the others were already here. */
+  added: number;
+  /** Where each moved draft lives here, by its id at the old address. */
+  ids: Map<string, string>;
 }
 
 interface DraftIndex {
@@ -47,12 +72,27 @@ const APP_INSTALL_KEY = `${STORAGE_PREFIX}app_install`;
 const REOPEN_DISMISSED_KEY = `${STORAGE_PREFIX}reopen_dismissed`;
 const OFFLINE_READY_KEY = `${STORAGE_PREFIX}offline_ready`;
 const PERSIST_ASKED_KEY = `${STORAGE_PREFIX}persist_asked`;
+const MOVE_KEY = `${STORAGE_PREFIX}move`;
 /** Encoded draft body (see `draft-codec.ts`). */
 const contentKey = (id: string) => `${STORAGE_PREFIX}body:${id}`;
 /** Plain-text draft body written before v0.4.3; migrated to `contentKey` on load. */
 const legacyContentKey = (id: string) => `${STORAGE_PREFIX}draft:${id}`;
 
 export const DEFAULT_DRAFT_NAME = 'untitled.md';
+
+/** Tells versions of a draft apart: its length and a 53-bit hash (cyrb53). Not for anything adversarial. */
+export function textHash(text: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    a = Math.imul(a ^ unit, 2654435761);
+    b = Math.imul(b ^ unit, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${text.length}:${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`;
+}
 
 /** Names `newDraft` gives out: `untitled.md`, `untitled-2.md`, … */
 export function isUntitledName(name: string): boolean {
@@ -225,6 +265,97 @@ export class DraftStore {
     return this.active;
   }
 
+  /**
+   * Picks up what another tab saved after this one read the index (new drafts, and newer names and
+   * edit times), so this tab's next save keeps it. Entries without a body are skipped: those were
+   * deleted here while the other tab still listed them.
+   */
+  adopt(): void {
+    for (const draft of this.readIndex()?.drafts ?? []) {
+      const mine = this.find(draft.id);
+      if (mine) {
+        if (draft.updatedAt > mine.updatedAt) Object.assign(mine, draft);
+      } else if (this.hasBody(draft.id)) {
+        this.index.drafts.push(draft);
+      }
+    }
+  }
+
+  /** A draft's text, telling apart what `read` returns as empty: null when its body is damaged, undefined when it has none (deleted in another tab). */
+  readStrict(id: string): string | null | undefined {
+    const stored = this.storage.getItem(contentKey(id));
+    if (stored === null) return this.storage.getItem(legacyContentKey(id)) ?? undefined;
+    try {
+      return decodeDraft(stored);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Saves drafts moved from the old address, and `settings` if given, all or nothing; throws when
+   * they do not fit. Existing drafts are never changed: one already moved with the same text is
+   * skipped, and one edited at the old address since then is added as another draft. The active
+   * draft stays active.
+   */
+  importMoved(moved: readonly MovedDraft[], settings: Settings | null = null): MoveResult {
+    this.adopt();
+    const before = [...this.index.drafts];
+    const taken = before.filter((d) => d.userNamed || this.read(d.id).trim() !== '').map((d) => d.name);
+    const ids = new Map<string, string>();
+    const written: string[] = [];
+    const settingsBefore = this.storage.getItem(SETTINGS_KEY);
+    try {
+      if (settings) {
+        const value = JSON.stringify(settings);
+        this.storage.setItem(SETTINGS_KEY, value);
+        if (this.storage.getItem(SETTINGS_KEY) !== value) throw new Error('The browser did not save the settings');
+      }
+      for (const { id, name, updatedAt, userNamed, text } of moved) {
+        const hash = textHash(text);
+        const present = this.index.drafts.find(
+          (d) => (d.source?.id === id && d.source.hash === hash) || (d.id === id && this.read(id) === text),
+        );
+        if (present) {
+          ids.set(id, present.id);
+          continue;
+        }
+        // An unlisted body under this id is not ours to replace either.
+        const newId = this.find(id) || this.hasBody(id) ? crypto.randomUUID() : id;
+        written.push(newId);
+        this.storage.setItem(contentKey(newId), encodeDraft(text));
+        if (this.readStrict(newId) !== text) throw new Error('The browser did not save a draft correctly');
+        this.index.drafts.push({ id: newId, name: uniqueName(name, taken), updatedAt, userNamed, source: { id, hash } });
+        ids.set(id, newId);
+      }
+      if (written.length > 0) this.persist();
+    } catch (error) {
+      for (const id of written) this.storage.removeItem(contentKey(id));
+      this.index.drafts = before;
+      // Fits again: it was there before, and everything added since is gone.
+      if (settingsBefore === null) this.storage.removeItem(SETTINGS_KEY);
+      else this.storage.setItem(SETTINGS_KEY, settingsBefore);
+      throw error;
+    }
+    return { added: written.length, ids };
+  }
+
+  /** Saves another version of a draft under a name of its own, without opening it. Throws if it does not fit. */
+  addCopy(name: string, text: string): DraftMeta {
+    const copy: DraftMeta = {
+      id: crypto.randomUUID(),
+      name: uniqueName(name, this.index.drafts.map((d) => d.name)),
+      updatedAt: Date.now(),
+      userNamed: true,
+    };
+    this.restore(copy, text);
+    return copy;
+  }
+
+  private hasBody(id: string): boolean {
+    return this.storage.getItem(contentKey(id)) !== null || this.storage.getItem(legacyContentKey(id)) !== null;
+  }
+
   private find(id: string): DraftMeta | undefined {
     return this.index.drafts.find((d) => d.id === id);
   }
@@ -282,6 +413,9 @@ export class DraftStore {
           name: d.name,
           updatedAt: Number(d.updatedAt) || 0,
           userNamed: typeof d.userNamed === 'boolean' ? d.userNamed : !isUntitledName(d.name),
+          ...(typeof d.source?.id === 'string' && typeof d.source.hash === 'string'
+            ? { source: { id: d.source.id, hash: d.source.hash } }
+            : {}),
         }));
       return { activeId: typeof parsed.activeId === 'string' ? parsed.activeId : '', drafts };
     } catch {
@@ -308,12 +442,22 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback
 }
 
 export function loadSettings(storage: Storage): Settings {
-  let stored: Partial<Settings> = {};
   try {
-    stored = JSON.parse(storage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>;
+    return parseSettings(JSON.parse(storage.getItem(SETTINGS_KEY) ?? '{}'));
   } catch {
     // Corrupt settings fall back to defaults.
+    return parseSettings({});
   }
+}
+
+/** Whether every setting is still what a new visitor starts with. */
+export function isDefaultSettings(settings: Settings): boolean {
+  return (Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]).every((key) => settings[key] === DEFAULT_SETTINGS[key]);
+}
+
+/** Settings from an untrusted value; anything missing or invalid takes its default. */
+export function parseSettings(value: unknown): Settings {
+  const stored = (typeof value === 'object' && value !== null ? value : {}) as Partial<Settings>;
   const flag = (key: 'reopenLastFile' | 'smartLists' | 'remoteImages' | 'focusMode' | 'outline'): boolean => {
     const value: unknown = stored[key];
     return typeof value === 'boolean' ? value : DEFAULT_SETTINGS[key];
@@ -408,6 +552,40 @@ export function saveReopenDismissed(storage: Storage, dismissed: boolean): void 
   } catch {
     // Prompt dismissals are a convenience; a full quota must not break the editor.
   }
+}
+
+/** What the old address remembers about moving to the new one. */
+export function loadMoveState(storage: Storage): MoveState {
+  let stored: { movedAt?: unknown; snoozedUntil?: unknown } = {};
+  try {
+    stored = (JSON.parse(storage.getItem(MOVE_KEY) ?? '{}') ?? {}) as typeof stored;
+  } catch {
+    // Unreadable: ask again.
+  }
+  const time = (value: unknown): number | null => (typeof value === 'number' && value > 0 ? value : null);
+  return { movedAt: time(stored.movedAt), snoozedUntil: time(stored.snoozedUntil) };
+}
+
+export function saveMoveState(storage: Storage, state: MoveState): void {
+  try {
+    storage.setItem(MOVE_KEY, JSON.stringify(state));
+  } catch {
+    // Remembering is a convenience; moving twice adds nothing twice.
+  }
+}
+
+/** Whether a `storage` event is about the draft list. */
+export function isIndexKey(key: string | null): boolean {
+  return key === INDEX_KEY;
+}
+
+/** Whether a `storage` event is about the text of draft `id`. */
+export function isBodyKey(key: string | null, id: string): boolean {
+  return key === contentKey(id);
+}
+
+export function isMoveKey(key: string | null): boolean {
+  return key === MOVE_KEY;
 }
 
 function ownKeys(storage: Storage): string[] {

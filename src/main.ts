@@ -7,12 +7,20 @@ import { previewSelectionLine, previewTopLine, previewVisibleLines, scrollPrevie
 import { countWords, readingLabel, wordsLabel } from './stats';
 import { debounce } from './debounce';
 import {
+  DEFAULT_DRAFT_NAME,
   DraftStore,
   clearBrowserData,
   hasVisited,
+  isBodyKey,
+  isDefaultSettings,
+  isIndexKey,
+  isMoveKey,
+  loadMoveState,
   loadReopenDismissed,
   loadSettings,
+  parseSettings,
   resolveModeForContent,
+  saveMoveState,
   saveReopenDismissed,
   saveSettings,
   storageBytes,
@@ -20,6 +28,7 @@ import {
   type DefaultModePreference,
   type DraftMeta,
   type Mode,
+  type MovedDraft,
   type Settings,
   type TextSize,
   type TextWidth,
@@ -67,7 +76,8 @@ import { Outline } from './outline';
 import { zipDrafts } from './export';
 import { protectStorage, storageProtected } from './protect';
 import { LoadingIndicator } from './loading';
-import { IS_MAC, byId, chooseDialog, confirmDialog, dismissLatestToast, focusQuietly, formatBytes, notify, radioGroup, timeAgo } from './ui';
+import { MoveSender, NEW_ORIGIN, OLD_ORIGIN, closingNotice, moveOffer, receiveMove, snoozeEnd, type MoveFailure, type MoveOffer, type MovePayload } from './move';
+import { IS_MAC, byId, chooseDialog, announce, confirmDialog, dismissLatestToast, focusQuietly, formatBytes, notify, radioGroup, timeAgo } from './ui';
 
 interface DraftDoc {
   kind: 'draft';
@@ -132,6 +142,8 @@ editor.onUpdate = (update) => {
 };
 
 let doc: Doc = { kind: 'draft', id: store.active.id };
+/** The open draft as this tab last read or saved it; another tab may have saved something newer since. */
+let draftBase = { stored: '', shown: '' };
 let currentMode: Mode = 'write';
 let currentView: View = settings.defaultView;
 let saveState: SaveState = 'saved';
@@ -227,6 +239,8 @@ const installController = createInstallController({
   offerOnLoad: returningVisitor,
   onAvailabilityChange: () => refreshSettingsPopover(),
   onPromptOnLoad: () => {
+    // No use installing an app that is moving away.
+    if (location.origin === OLD_ORIGIN) return;
     installBanner.hidden = false;
   },
   onInstalled: () => {
@@ -381,7 +395,9 @@ function onDocChange(): void {
 function saveDraft(): void {
   if (doc.kind !== 'draft') return;
   try {
+    keepOtherVersion(doc.id);
     store.write(doc.id, editor.text);
+    draftBase = { stored: editor.text, shown: editor.text };
     // Until the user names it, a draft takes its name from its opening heading.
     store.autoName(doc.id, editor.text);
     lastSavedAt = Date.now();
@@ -391,6 +407,7 @@ function saveDraft(): void {
       askedForProtection = true;
       void protectStorage(localStorage);
     }
+    refreshMoveBanner();
   } catch (error) {
     setSaveState('error', describeError(error));
     reportSaveFailure();
@@ -405,8 +422,46 @@ function flushDraft(): boolean {
   return saveState !== 'error';
 }
 
+/**
+ * Whether the open draft has edits made in this tab, or was deleted in another one. A draft that
+ * only changed in another tab is not dirty: saving it here would overwrite the newer text.
+ */
 function isDraftDirty(): boolean {
-  return doc.kind === 'draft' && editor.text !== store.read(doc.id);
+  if (doc.kind !== 'draft') return false;
+  return editor.text !== draftBase.shown || (editor.text !== '' && store.readStrict(doc.id) === undefined);
+}
+
+/** Loads a draft's saved text into the editor. */
+function loadDraft(id: string, keepCursor = false): void {
+  const stored = store.read(id);
+  editor.load(stored, keepCursor);
+  // The editor may normalise line endings, which is not an edit.
+  draftBase = { stored, shown: editor.text };
+}
+
+/** The open draft's text as another tab saved it since this one last read or saved it, or null. */
+function otherVersion(id: string): string | null {
+  const stored = store.readStrict(id);
+  return typeof stored === 'string' && stored !== draftBase.stored && stored !== editor.text ? stored : null;
+}
+
+/** Before a save overwrites text another tab saved meanwhile, keeps that text as a draft of its own. */
+function keepOtherVersion(id: string): void {
+  const other = otherVersion(id);
+  if (other === null) return;
+  if (other.trim() !== '') {
+    const copy = store.addCopy(versionName(store.get(id)?.name ?? DEFAULT_DRAFT_NAME, 'other tab'), other);
+    notify(`Another tab changed this draft too. Its version is saved as “${copy.name}”`);
+  }
+  // Kept: if saving fails and is retried, don't copy it again.
+  draftBase.stored = other;
+}
+
+/** Shows what another tab saved to the open draft, unless this tab has edits of its own. */
+function followOpenDraft(): void {
+  if (doc.kind !== 'draft' || isDraftDirty() || otherVersion(doc.id) === null) return;
+  loadDraft(doc.id, true);
+  redrawText();
 }
 
 async function saveDisk(): Promise<void> {
@@ -588,7 +643,7 @@ async function openHandle(handle: FileSystemFileHandle, customName?: string): Pr
 function showDraft(id: string): void {
   doc = { kind: 'draft', id };
   store.activate(id);
-  editor.load(store.read(id));
+  loadDraft(id);
   afterLoad();
 }
 
@@ -1143,6 +1198,11 @@ async function resolveExternal(target: FileDoc, diskText: string): Promise<void>
 function adoptDiskText(target: FileDoc, text: string): void {
   target.savedText = text;
   editor.load(text, true);
+  redrawText();
+}
+
+/** Redraws everything that depends on the text after it was replaced with a saved version. */
+function redrawText(): void {
   docWords = null;
   updateStats();
   updateEmptyHint();
@@ -1151,10 +1211,15 @@ function adoptDiskText(target: FileDoc, text: string): void {
   setSaveState('saved');
 }
 
+/** `notes.md` → `notes (label).md`. */
+function versionName(name: string, label: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? `${name.slice(0, dot)} (${label})${name.slice(dot)}` : `${name} (${label}).md`;
+}
+
 /** "Keep Both": the editor's version becomes a browser draft. Returns false if that failed. */
 function keepCopy(target: FileDoc): boolean {
-  const dot = target.name.lastIndexOf('.');
-  const base = dot > 0 ? `${target.name.slice(0, dot)} (my version)${target.name.slice(dot)}` : `${target.name} (my version).md`;
+  const base = versionName(target.name, 'my version');
   try {
     const copy = store.create(uniqueName(base, store.list().map((d) => d.name)), editor.text);
     notify(`Saved your version as the draft “${copy.name}”`, { label: 'Show', run: () => void switchDraft(copy.id) });
@@ -2784,11 +2849,265 @@ async function restoreFolderFromLastSession(): Promise<void> {
   if (popover.matches(':popover-open')) refreshPopover();
 }
 
+// ── Moving to the new address ─────────────────────────────────────────────────
+
+const NEW_HOST = new URL(NEW_ORIGIN).host;
+const OLD_HOST = new URL(OLD_ORIGIN).host;
+
+type MoveStep = MoveOffer | 'export' | 'moving' | 'stalled' | 'blocked' | 'failed';
+const MOVE_TEXT: Record<MoveStep, { title: string; detail: string; action: string }> = {
+  ask: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Please move your drafts and settings as soon as you can.', action: 'Move My Drafts' },
+  changed: { title: `DraftPane has moved to ${NEW_HOST}.`, detail: 'You have edited drafts here since you moved them, so please move them again.', action: 'Move My Drafts' },
+  link: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Please use the new address from now on.', action: `Open ${NEW_HOST}` },
+  done: { title: `Your drafts are on ${NEW_HOST}.`, detail: 'Please use the new address from now on.', action: `Open ${NEW_HOST}` },
+  export: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Please export your drafts here, then open them there.', action: 'Export All Drafts' },
+  moving: { title: 'Moving your drafts…', detail: 'Keep this tab open.', action: 'Moving…' },
+  stalled: {
+    title: `${NEW_HOST} hasn’t answered.`,
+    detail: 'Your drafts are still here. Try again, or use Export All Drafts in Settings.',
+    action: 'Try Again',
+  },
+  blocked: { title: 'Your browser blocked the new tab.', detail: 'Allow pop-ups for this site, then try again.', action: 'Try Again' },
+  failed: { title: 'Your drafts couldn’t be moved.', detail: '', action: 'Try Again' },
+};
+const MOVE_FAILURES: Record<MoveFailure, string> = {
+  full: `There isn’t enough browser storage for them on ${NEW_HOST}. Nothing was moved.`,
+  invalid: 'Reload both tabs and try again. Nothing was moved.',
+  unknown: 'Nothing was moved, and they are still here.',
+};
+
+/** Steps that say when the old address closes; the others explain a move in progress or a problem. */
+const DATED_STEPS: ReadonlySet<MoveStep> = new Set<MoveStep>(['ask', 'changed', 'link', 'done', 'export']);
+
+/** How often an open tab checks whether the banner's countdown has moved on. */
+const MOVE_REFRESH_MS = 60_000;
+
+const moveBanner = byId('move-banner');
+let moveState = loadMoveState(localStorage);
+/** What a move in this session is doing, or how it went wrong; null shows the standing offer. */
+let moveStep: Extract<MoveStep, 'moving' | 'stalled' | 'blocked' | 'failed'> | null = null;
+let moveFailure: MoveFailure = 'unknown';
+/** Drafts the last move left behind because their stored text is damaged. */
+let damagedDrafts = 0;
+let moveSender: MoveSender | null = null;
+
+/** The banner's current step, or null to hide it. */
+function currentMoveStep(): MoveStep | null {
+  if (moveStep) return moveStep;
+  const { movedAt } = moveState;
+  const drafts = store.list();
+  const offer = moveOffer({
+    state: moveState,
+    now: Date.now(),
+    changed: movedAt !== null && drafts.some((d) => d.updatedAt > movedAt && !isBlankDraft(d.id)),
+    worthMoving: !isDefaultSettings(settings) || drafts.some((d) => !isBlankDraft(d.id)),
+  });
+  // An iOS Home Screen app opens other sites in a view with storage of its own, so a move would miss.
+  const homeScreenApp = (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return homeScreenApp && (offer === 'ask' || offer === 'changed') ? 'export' : offer;
+}
+
+function refreshMoveBanner(): void {
+  if (!moveSender) return;
+  const step = currentMoveStep();
+  const hadFocus = moveBanner.contains(document.activeElement);
+  moveBanner.hidden = step === null;
+  if (step === null) {
+    if (hadFocus) byId('file-button').focus();
+    return;
+  }
+  const { title, detail, action } = MOVE_TEXT[step];
+  const left = damagedDrafts === 1 ? '1 draft here is damaged and wasn’t moved.' : `${damagedDrafts} drafts here are damaged and weren’t moved.`;
+  const parts = [step === 'failed' ? MOVE_FAILURES[moveFailure] : detail];
+  if (DATED_STEPS.has(step)) parts.unshift(closingNotice(Date.now()));
+  if (step === 'done' && damagedDrafts > 0) parts.unshift(left);
+  const message = parts.join(' ');
+  const detailText = byId('move-detail');
+  // Runs on every autosave: nothing to redraw (or announce again) until the step or the day changes.
+  if (moveBanner.dataset.state === step && detailText.textContent === message) return;
+  moveBanner.dataset.state = step;
+  byId('move-title').textContent = title;
+  detailText.textContent = message;
+  const button = byId('move-action');
+  button.textContent = action;
+  button.setAttribute('aria-disabled', String(step === 'moving'));
+  const later = byId('move-later');
+  later.textContent = step === 'done' ? 'Hide' : 'Later';
+  later.hidden = step === 'moving';
+  if (moveStep || step === 'done') announce(`${title} ${message}`);
+}
+
+function setMoveStep(step: typeof moveStep): void {
+  moveStep = step;
+  // The same step can come back with another reason, so always redraw it.
+  delete moveBanner.dataset.state;
+  refreshMoveBanner();
+}
+
+/** Everything saved here, read when the new page asks for it. */
+function moveSnapshot(): MovePayload {
+  // First, so that saving the open draft keeps what other tabs saved.
+  store.adopt();
+  followOpenDraft();
+  const flushed = flushDraft();
+  damagedDrafts = 0;
+  const drafts: MovedDraft[] = [];
+  for (const { id, name, updatedAt, userNamed } of store.list()) {
+    if (isBlankDraft(id) && store.readStrict(id) !== null) continue;
+    const open = doc.kind === 'draft' && doc.id === id;
+    // Edits that could not be saved here (storage is full) can still move, as a newer version.
+    if (open && !flushed) {
+      const other = otherVersion(id);
+      if (other !== null) drafts.push({ id, name, updatedAt, userNamed, text: other });
+      drafts.push({ id, name, updatedAt: Date.now(), userNamed, text: editor.text });
+      continue;
+    }
+    const text = store.readStrict(id);
+    if (text === null) damagedDrafts++;
+    else if (text !== undefined) drafts.push({ id, name, updatedAt, userNamed, text });
+  }
+  return { drafts, activeId: store.active.id, settings: { ...settings } };
+}
+
+function onMoveAction(): void {
+  switch (currentMoveStep()) {
+    case 'moving':
+    case null:
+      return;
+    case 'export':
+      exportDrafts();
+      return;
+    case 'link':
+    case 'done':
+      window.open(NEW_ORIGIN, '_blank', 'noopener');
+      return;
+    default:
+      setMoveStep(moveSender?.start() ? 'moving' : 'blocked');
+  }
+}
+
+function snoozeMove(): void {
+  moveState = { ...moveState, snoozedUntil: snoozeEnd(Date.now()) };
+  saveMoveState(localStorage, moveState);
+  setMoveStep(null);
+}
+
+/** At the old address: the banner, and handing the drafts over. */
+function setupMoveBanner(): void {
+  if (location.origin !== OLD_ORIGIN) return;
+  moveSender = new MoveSender({
+    snapshot: moveSnapshot,
+    onDone: (movedAt) => {
+      moveState = { movedAt, snoozedUntil: null };
+      saveMoveState(localStorage, moveState);
+      setMoveStep(null);
+    },
+    onFailed: (reason) => {
+      moveFailure = reason;
+      setMoveStep('failed');
+    },
+    onStalled: () => setMoveStep('stalled'),
+  });
+  byId('move-action').addEventListener('click', onMoveAction);
+  byId('move-later').addEventListener('click', snoozeMove);
+  window.addEventListener('storage', (event) => {
+    if (isMoveKey(event.key)) moveState = loadMoveState(localStorage);
+    else if (!isIndexKey(event.key)) return;
+    refreshMoveBanner();
+  });
+  // A tab left open: the countdown moves on after midnight, and a hidden banner comes back.
+  const keepCurrent = (): void => {
+    if (document.visibilityState === 'visible') refreshMoveBanner();
+  };
+  document.addEventListener('visibilitychange', keepCurrent);
+  window.setInterval(keepCurrent, MOVE_REFRESH_MS);
+  refreshMoveBanner();
+}
+
+/**
+ * Keeps this tab's draft list and open draft up to date with other tabs; without it, the next save
+ * here would drop drafts another tab added, or overwrite its edits.
+ */
+function followOtherTabs(): void {
+  const adopt = (): void => {
+    store.adopt();
+    // The open draft may have a new name.
+    if (doc.kind === 'draft') setSaveState(saveState, saveError);
+    if (popover.matches(':popover-open')) refreshPopover();
+  };
+  window.addEventListener('storage', (event) => {
+    if (isIndexKey(event.key)) adopt();
+    else if (doc.kind === 'draft' && isBodyKey(event.key, doc.id)) followOpenDraft();
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    adopt();
+    followOpenDraft();
+  });
+}
+
+/** At the new address: takes the drafts in when the old one opened this page to hand them over. */
+function setupMoveIn(): void {
+  if (location.origin !== NEW_ORIGIN) return;
+  let added = 0;
+  let ids = new Map<string, string>();
+  let newSettings = false;
+  receiveMove({
+    save: (payload) => {
+      // Settings already changed here win over the ones from the old address.
+      const moved = parseSettings(payload.settings);
+      newSettings = isDefaultSettings(settings) && !isDefaultSettings(moved);
+      try {
+        ({ added, ids } = store.importMoved(payload.drafts, newSettings ? moved : null));
+      } catch (error) {
+        return error instanceof DOMException && error.name === 'QuotaExceededError' ? 'full' : 'unknown';
+      }
+      if (newSettings) Object.assign(settings, moved);
+      return null;
+    },
+    onSaved: ({ activeId }) => {
+      if (newSettings) applyMovedSettings();
+      showMovedDraft(ids.get(activeId) ?? ids.values().next().value);
+      if (popover.matches(':popover-open')) refreshPopover();
+      if (added > 0) notify(`Moved ${added} draft${added === 1 ? '' : 's'} from ${OLD_HOST}`);
+      else notify(ids.size > 0 ? 'Your drafts were already here' : newSettings ? `Moved your settings from ${OLD_HOST}` : 'There was nothing new to move');
+      if (ids.size === 0) return;
+      wroteSomething = true;
+      askedForProtection = true;
+      void protectStorage(localStorage);
+      offerInstall();
+    },
+    onFailed: (reason) => notify(`Your drafts couldn’t be moved. ${MOVE_FAILURES[reason]}`),
+    onNoAnswer: () => notify(`Your drafts haven’t arrived. Go back to ${OLD_HOST} and choose Move My Drafts again.`),
+  });
+}
+
+function applyMovedSettings(): void {
+  applyTheme();
+  applyReading();
+  setView(chosenView ?? settings.defaultView);
+  editor.setSmartLists(settings.smartLists);
+  editor.setFocusMode(settings.focusMode);
+  restoreOutline();
+  remoteImagesFor = null;
+  void refreshPreview();
+  if (settingsPopover.matches(':popover-open')) refreshSettingsPopover();
+}
+
+/** Opens a moved draft in place of the blank one a first visit starts with, never over something in use. */
+function showMovedDraft(id: string | undefined): void {
+  if (id === undefined || doc.kind !== 'draft' || doc.id === id || titleEdit !== null || !isBlankDraft(doc.id)) return;
+  const blank = doc.id;
+  saveDraftSoon.cancel();
+  showDraft(id);
+  store.remove(blank);
+}
+
 applyTheme();
 setupChrome();
 applyReading();
 installController.register();
-editor.load(store.read(doc.id));
+loadDraft(doc.id);
 afterLoad();
 setupLaunchQueue(async (handle) => {
   launchedFromFile = true;
@@ -2796,3 +3115,6 @@ setupLaunchQueue(async (handle) => {
 });
 void restoreFileFromLastSession();
 void restoreFolderFromLastSession();
+followOtherTabs();
+setupMoveBanner();
+setupMoveIn();
