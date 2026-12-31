@@ -172,7 +172,7 @@ export function daysUntilClosing(now: number): number {
 export function closingNotice(now: number): string {
   const days = daysUntilClosing(now);
   if (days === 0) return 'This site is being replaced with a migration page.';
-  return `This site will be replaced with a migration page on 31 January (${days === 1 ? 'tomorrow' : `${days} days from now`}).`;
+  return `This site will be replaced with a migration page on the 31st of January (${days === 1 ? 'tomorrow' : `${days} days from now`}).`;
 }
 
 /** When a banner hidden now comes back: in a week, or the next day during the last week. */

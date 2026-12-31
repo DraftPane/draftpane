@@ -210,8 +210,8 @@ describe('closing date', () => {
   });
 
   it('names the date until it has come', () => {
-    expect(closingNotice(at(2026, 11, 31))).toContain('on 31 January (31 days from now)');
-    expect(closingNotice(at(2027, 0, 30))).toContain('on 31 January (tomorrow)');
+    expect(closingNotice(at(2026, 11, 31))).toContain('on the 31st of January (31 days from now)');
+    expect(closingNotice(at(2027, 0, 30))).toContain('on the 31st of January (tomorrow)');
     expect(closingNotice(at(2027, 0, 31))).not.toContain('January');
   });
 
