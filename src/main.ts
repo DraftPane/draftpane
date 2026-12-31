@@ -74,7 +74,7 @@ import { Outline } from './outline';
 import { zipDrafts } from './export';
 import { protectStorage, storageProtected } from './protect';
 import { LoadingIndicator } from './loading';
-import { MoveSender, NEW_ORIGIN, OLD_ORIGIN, SNOOZE_MS, moveOffer, receiveMove, type MoveFailure, type MoveOffer, type MovePayload } from './move';
+import { MoveSender, NEW_ORIGIN, OLD_ORIGIN, closingNotice, moveOffer, receiveMove, snoozeEnd, type MoveFailure, type MoveOffer, type MovePayload } from './move';
 import { IS_MAC, byId, chooseDialog, announce, confirmDialog, dismissLatestToast, focusQuietly, formatBytes, notify, radioGroup, timeAgo } from './ui';
 
 interface DraftDoc {
@@ -2802,11 +2802,11 @@ const OLD_HOST = new URL(OLD_ORIGIN).host;
 
 type MoveStep = MoveOffer | 'export' | 'moving' | 'stalled' | 'blocked' | 'failed';
 const MOVE_TEXT: Record<MoveStep, { title: string; detail: string; action: string }> = {
-  ask: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Bring your drafts and settings with you.', action: 'Move My Drafts' },
-  changed: { title: `DraftPane has moved to ${NEW_HOST}.`, detail: 'You have edited drafts here since you moved them.', action: 'Move My Drafts' },
-  link: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Start there to keep your drafts in one place.', action: `Open ${NEW_HOST}` },
-  done: { title: `Your drafts are on ${NEW_HOST}.`, detail: 'The copies here stay as a backup.', action: `Open ${NEW_HOST}` },
-  export: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Export your drafts here, then open them there.', action: 'Export All Drafts' },
+  ask: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Please move your drafts and settings as soon as you can.', action: 'Move My Drafts' },
+  changed: { title: `DraftPane has moved to ${NEW_HOST}.`, detail: 'You have edited drafts here since you moved them, so please move them again.', action: 'Move My Drafts' },
+  link: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Please use the new address from now on.', action: `Open ${NEW_HOST}` },
+  done: { title: `Your drafts are on ${NEW_HOST}.`, detail: 'Please use the new address from now on.', action: `Open ${NEW_HOST}` },
+  export: { title: `DraftPane is moving to ${NEW_HOST}.`, detail: 'Please export your drafts here, then open them there.', action: 'Export All Drafts' },
   moving: { title: 'Moving your drafts…', detail: 'Keep this tab open.', action: 'Moving…' },
   stalled: {
     title: `${NEW_HOST} hasn’t answered.`,
@@ -2821,6 +2821,9 @@ const MOVE_FAILURES: Record<MoveFailure, string> = {
   invalid: 'Reload both tabs and try again. Nothing was moved.',
   unknown: 'Nothing was moved, and they are still here.',
 };
+
+/** Steps that say when the old address closes; the others explain a move in progress or a problem. */
+const DATED_STEPS: ReadonlySet<MoveStep> = new Set<MoveStep>(['ask', 'changed', 'link', 'done', 'export']);
 
 const moveBanner = byId('move-banner');
 let moveState = loadMoveState(localStorage);
@@ -2856,22 +2859,25 @@ function refreshMoveBanner(): void {
     if (hadFocus) byId('file-button').focus();
     return;
   }
-  if (moveBanner.dataset.state === step) return;
-  moveBanner.dataset.state = step;
   const { title, detail, action } = MOVE_TEXT[step];
   const left = damagedDrafts === 1 ? '1 draft here is damaged and wasn’t moved.' : `${damagedDrafts} drafts here are damaged and weren’t moved.`;
-  const warn = step === 'done' && damagedDrafts > 0;
-  byId('move-title').textContent = title;
+  const parts = [step === 'failed' ? MOVE_FAILURES[moveFailure] : detail];
+  if (DATED_STEPS.has(step)) parts.unshift(closingNotice(Date.now()));
+  if (step === 'done' && damagedDrafts > 0) parts.unshift(left);
+  const message = parts.join(' ');
   const detailText = byId('move-detail');
-  detailText.textContent = step === 'failed' ? MOVE_FAILURES[moveFailure] : warn ? left : detail;
-  detailText.toggleAttribute('data-important', warn);
+  // Runs on every autosave: nothing to redraw (or announce again) until the step or the day changes.
+  if (moveBanner.dataset.state === step && detailText.textContent === message) return;
+  moveBanner.dataset.state = step;
+  byId('move-title').textContent = title;
+  detailText.textContent = message;
   const button = byId('move-action');
   button.textContent = action;
   button.setAttribute('aria-disabled', String(step === 'moving'));
   const later = byId('move-later');
   later.textContent = step === 'done' ? 'Hide' : 'Later';
   later.hidden = step === 'moving';
-  if (moveStep || step === 'done') announce(`${title} ${detailText.textContent}`);
+  if (moveStep || step === 'done') announce(`${title} ${message}`);
 }
 
 function setMoveStep(step: typeof moveStep): void {
@@ -2920,7 +2926,7 @@ function onMoveAction(): void {
 }
 
 function snoozeMove(): void {
-  moveState = { ...moveState, snoozedUntil: Date.now() + SNOOZE_MS };
+  moveState = { ...moveState, snoozedUntil: snoozeEnd(Date.now()) };
   saveMoveState(localStorage, moveState);
   setMoveStep(null);
 }
@@ -2947,6 +2953,10 @@ function setupMoveBanner(): void {
     if (!isMoveKey(event.key)) return;
     moveState = loadMoveState(localStorage);
     refreshMoveBanner();
+  });
+  // A tab left open for days: the countdown moves on and a hidden banner comes back.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshMoveBanner();
   });
   refreshMoveBanner();
 }

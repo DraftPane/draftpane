@@ -17,7 +17,9 @@ export const MOVE_HASH = '#move';
 
 /** How long either page waits for the other before telling the user. A later answer still counts. */
 export const MOVE_TIMEOUT_MS = 20_000;
-export const SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** The longest the banner stays hidden. */
+export const SNOOZE_MS = 7 * DAY_MS;
 
 const VERSION = 1;
 const READY = 'draftpane-move:ready';
@@ -154,6 +156,28 @@ export function receiveMove(options: MoveReceiverOptions): void {
   window.addEventListener('message', receive);
   // Delivered only if the opener is the old address.
   opener.postMessage({ type: READY, version: VERSION }, OLD_ORIGIN);
+}
+
+// ── Deadline ──────────────────────────────────────────────────────────────────
+
+/** Whole days, by the local calendar, until the old address only offers the move (31 January 2027); 0 from that day on. */
+export function daysUntilClosing(now: number): number {
+  const today = new Date(now);
+  // Calendar days counted in UTC, where every day has 24 hours.
+  const days = (Date.UTC(2027, 0, 31) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / DAY_MS;
+  return Math.max(0, days);
+}
+
+/** What happens to the old address, and when; without a date once it has passed. */
+export function closingNotice(now: number): string {
+  const days = daysUntilClosing(now);
+  if (days === 0) return 'This site is being replaced with a migration page.';
+  return `This site will be replaced with a migration page on 31 January (${days === 1 ? 'tomorrow' : `${days} days from now`}).`;
+}
+
+/** When a banner hidden now comes back: in a week, or the next day during the last week. */
+export function snoozeEnd(now: number): number {
+  return now + (daysUntilClosing(now) <= 7 ? DAY_MS : SNOOZE_MS);
 }
 
 // ── Banner ────────────────────────────────────────────────────────────────────

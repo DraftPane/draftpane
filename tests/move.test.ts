@@ -5,9 +5,12 @@ import {
   NEW_ORIGIN,
   OLD_ORIGIN,
   SNOOZE_MS,
+  closingNotice,
+  daysUntilClosing,
   moveOffer,
   parsePayload,
   receiveMove,
+  snoozeEnd,
   type MovePayload,
   type MoveReceiverOptions,
 } from '../src/move';
@@ -192,5 +195,30 @@ describe('moveOffer', () => {
     expect(moveOffer({ ...base, state: snoozed })).toBeNull();
     expect(moveOffer({ ...base, state: snoozed, now: now + SNOOZE_MS })).toBe('ask');
     expect(moveOffer({ ...base, state: snoozed, now: now - 1 })).toBe('ask');
+  });
+});
+
+describe('closing date', () => {
+  const at = (year: number, month: number, day: number, hour = 12): number => new Date(year, month, day, hour).getTime();
+
+  it('counts calendar days, whatever the time of day', () => {
+    expect(daysUntilClosing(at(2026, 11, 31, 0))).toBe(31);
+    expect(daysUntilClosing(at(2026, 11, 31, 23))).toBe(31);
+    expect(daysUntilClosing(at(2027, 0, 30, 23))).toBe(1);
+    expect(daysUntilClosing(at(2027, 0, 31, 0))).toBe(0);
+    expect(daysUntilClosing(at(2027, 5, 1))).toBe(0);
+  });
+
+  it('names the date until it has come', () => {
+    expect(closingNotice(at(2026, 11, 31))).toContain('on 31 January (31 days from now)');
+    expect(closingNotice(at(2027, 0, 30))).toContain('on 31 January (tomorrow)');
+    expect(closingNotice(at(2027, 0, 31))).not.toContain('January');
+  });
+
+  it('comes back sooner in the last week', () => {
+    const day = 24 * 60 * 60 * 1000;
+    expect(snoozeEnd(at(2027, 0, 1)) - at(2027, 0, 1)).toBe(SNOOZE_MS);
+    expect(snoozeEnd(at(2027, 0, 24)) - at(2027, 0, 24)).toBe(day);
+    expect(snoozeEnd(at(2027, 2, 1)) - at(2027, 2, 1)).toBe(day);
   });
 });

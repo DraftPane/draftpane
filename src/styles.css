@@ -120,6 +120,7 @@ body {
 }
 
 .move-banner p {
+  max-width: 720px;
   margin: 0;
 }
 
@@ -2403,11 +2404,6 @@ body:has(#install-banner:not([hidden])) .toast-stack {
 
   .statusbar {
     padding: 6px max(12px, var(--safe-right)) calc(6px + var(--safe-bottom)) max(12px, var(--safe-left));
-  }
-
-  /* The buttons say enough; a problem keeps its explanation. */
-  .move-banner:is([data-state='ask'], [data-state='link'], [data-state='done']) #move-detail:not([data-important]) {
-    display: none;
   }
 
   .install-banner {
