@@ -7,13 +7,14 @@ export interface DraftMeta {
   updatedAt: number;
   /** The name was chosen by the user (renamed or imported); headings never replace it. */
   userNamed: boolean;
-  /** Set on drafts moved from the old address: which draft this was there, and its edit time then. */
+  /** Set on drafts moved from the old address: which draft this was there, and what it said then. */
   source?: DraftSource;
 }
 
 interface DraftSource {
   id: string;
-  updatedAt: number;
+  /** `textHash` of the text as it was moved. Edit times can't tell: two tabs may overwrite each other's. */
+  hash: string;
 }
 
 /** A draft on its way from the old address (see `move.ts`). */
@@ -78,6 +79,20 @@ const contentKey = (id: string) => `${STORAGE_PREFIX}body:${id}`;
 const legacyContentKey = (id: string) => `${STORAGE_PREFIX}draft:${id}`;
 
 export const DEFAULT_DRAFT_NAME = 'untitled.md';
+
+/** Tells versions of a draft apart: its length and a 53-bit hash (cyrb53). Not for anything adversarial. */
+export function textHash(text: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    a = Math.imul(a ^ unit, 2654435761);
+    b = Math.imul(b ^ unit, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${text.length}:${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`;
+}
 
 /** Names `newDraft` gives out: `untitled.md`, `untitled-2.md`, … */
 export function isUntitledName(name: string): boolean {
@@ -251,14 +266,18 @@ export class DraftStore {
   }
 
   /**
-   * Picks up drafts another tab saved after this one read the index (with `movedOnly`, just those
-   * a move brought in), so this tab's next save keeps them. Entries without a body are skipped:
-   * those were deleted here while the other tab still listed them.
+   * Picks up what another tab saved after this one read the index (new drafts, and newer names and
+   * edit times), so this tab's next save keeps it. Entries without a body are skipped: those were
+   * deleted here while the other tab still listed them.
    */
-  adopt(movedOnly = false): void {
+  adopt(): void {
     for (const draft of this.readIndex()?.drafts ?? []) {
-      if (this.find(draft.id) || (movedOnly && !draft.source) || !this.hasBody(draft.id)) continue;
-      this.index.drafts.push(draft);
+      const mine = this.find(draft.id);
+      if (mine) {
+        if (draft.updatedAt > mine.updatedAt) Object.assign(mine, draft);
+      } else if (this.hasBody(draft.id)) {
+        this.index.drafts.push(draft);
+      }
     }
   }
 
@@ -274,20 +293,28 @@ export class DraftStore {
   }
 
   /**
-   * Adds drafts moved from the old address, all or none; throws when they do not fit. Existing
-   * drafts are never changed: one already moved in its current state is skipped, and one edited
-   * at the old address since then is added as another draft. The active draft stays active.
+   * Saves drafts moved from the old address, and `settings` if given, all or nothing; throws when
+   * they do not fit. Existing drafts are never changed: one already moved with the same text is
+   * skipped, and one edited at the old address since then is added as another draft. The active
+   * draft stays active.
    */
-  importMoved(moved: readonly MovedDraft[]): MoveResult {
+  importMoved(moved: readonly MovedDraft[], settings: Settings | null = null): MoveResult {
     this.adopt();
     const before = [...this.index.drafts];
     const taken = before.filter((d) => d.userNamed || this.read(d.id).trim() !== '').map((d) => d.name);
     const ids = new Map<string, string>();
     const written: string[] = [];
+    const settingsBefore = this.storage.getItem(SETTINGS_KEY);
     try {
+      if (settings) {
+        const value = JSON.stringify(settings);
+        this.storage.setItem(SETTINGS_KEY, value);
+        if (this.storage.getItem(SETTINGS_KEY) !== value) throw new Error('The browser did not save the settings');
+      }
       for (const { id, name, updatedAt, userNamed, text } of moved) {
+        const hash = textHash(text);
         const present = this.index.drafts.find(
-          (d) => (d.source?.id === id && d.source.updatedAt === updatedAt) || (d.id === id && this.read(id) === text),
+          (d) => (d.source?.id === id && d.source.hash === hash) || (d.id === id && this.read(id) === text),
         );
         if (present) {
           ids.set(id, present.id);
@@ -298,13 +325,16 @@ export class DraftStore {
         written.push(newId);
         this.storage.setItem(contentKey(newId), encodeDraft(text));
         if (this.readStrict(newId) !== text) throw new Error('The browser did not save a draft correctly');
-        this.index.drafts.push({ id: newId, name: uniqueName(name, taken), updatedAt, userNamed, source: { id, updatedAt } });
+        this.index.drafts.push({ id: newId, name: uniqueName(name, taken), updatedAt, userNamed, source: { id, hash } });
         ids.set(id, newId);
       }
       if (written.length > 0) this.persist();
     } catch (error) {
       for (const id of written) this.storage.removeItem(contentKey(id));
       this.index.drafts = before;
+      // Fits again: it was there before, and everything added since is gone.
+      if (settingsBefore === null) this.storage.removeItem(SETTINGS_KEY);
+      else this.storage.setItem(SETTINGS_KEY, settingsBefore);
       throw error;
     }
     return { added: written.length, ids };
@@ -371,8 +401,8 @@ export class DraftStore {
           name: d.name,
           updatedAt: Number(d.updatedAt) || 0,
           userNamed: typeof d.userNamed === 'boolean' ? d.userNamed : !isUntitledName(d.name),
-          ...(typeof d.source?.id === 'string' && typeof d.source.updatedAt === 'number'
-            ? { source: { id: d.source.id, updatedAt: d.source.updatedAt } }
+          ...(typeof d.source?.id === 'string' && typeof d.source.hash === 'string'
+            ? { source: { id: d.source.id, hash: d.source.hash } }
             : {}),
         }));
       return { activeId: typeof parsed.activeId === 'string' ? parsed.activeId : '', drafts };

@@ -560,6 +560,31 @@ describe('importMoved', () => {
     expect(store.importMoved([newer]).added).toBe(0);
   });
 
+  it('tells versions apart by their text, not their edit time', () => {
+    const store = new DraftStore(freshStorage());
+    store.importMoved([moved('a', 'one')]);
+    expect(store.importMoved([moved('a', 'one', { updatedAt: 9000 })]).added).toBe(0);
+    expect(store.importMoved([moved('a', 'edited in another tab')]).added).toBe(1);
+  });
+
+  it('saves settings with the drafts, or neither', () => {
+    const dark = parseSettings({ theme: 'dark' });
+    const roomy = freshStorage();
+    new DraftStore(roomy).importMoved([], dark);
+    expect(loadSettings(roomy)).toEqual(dark);
+
+    const tight = limitedStorage(1500);
+    const store = new DraftStore(tight);
+    saveSettings(tight, parseSettings({}));
+    expect(() => store.importMoved([moved('b', incompressible(3000))], dark)).toThrow('full');
+    expect(loadSettings(tight).theme).toBe('system');
+
+    const full = limitedStorage(250);
+    const packed = new DraftStore(full);
+    expect(() => packed.importMoved([], dark)).toThrow('full');
+    expect(full.getItem('draftpane:settings')).toBeNull();
+  });
+
   it('brings back a moved draft that was deleted here', () => {
     const store = new DraftStore(freshStorage());
     store.importMoved([moved('a', 'one')]);
@@ -601,15 +626,23 @@ describe('adopt', () => {
     expect(here.has(doomed.id)).toBe(false);
   });
 
-  it('takes only moved drafts when asked to', () => {
+  it('takes newer names and edit times, never older ones', () => {
     const storage = freshStorage();
     const here = new DraftStore(storage);
+    const id = here.create('a.md', 'x').id;
+    vi.useFakeTimers({ now: Date.now() + 1000 });
     const there = new DraftStore(storage);
-    const other = there.create('other.md', 'y');
-    there.importMoved([{ id: 'a', name: 'a.md', updatedAt: 1, userNamed: true, text: 'one' }]);
-    here.adopt(true);
-    expect(here.has('a')).toBe(true);
-    expect(here.has(other.id)).toBe(false);
+    there.write(id, 'newer');
+    there.rename(id, 'renamed.md');
+    const { updatedAt } = there.get(id)!;
+    here.adopt();
+    expect(here.get(id)).toMatchObject({ name: 'renamed.md', updatedAt });
+    vi.advanceTimersByTime(1000);
+    here.write(id, 'newest');
+    there.rename(id, 'stale.md');
+    here.adopt();
+    expect(here.get(id)!.updatedAt).toBeGreaterThan(updatedAt);
+    vi.useRealTimers();
   });
 });
 

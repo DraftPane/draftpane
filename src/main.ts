@@ -2825,6 +2825,9 @@ const MOVE_FAILURES: Record<MoveFailure, string> = {
 /** Steps that say when the old address closes; the others explain a move in progress or a problem. */
 const DATED_STEPS: ReadonlySet<MoveStep> = new Set<MoveStep>(['ask', 'changed', 'link', 'done', 'export']);
 
+/** How often an open tab checks whether the banner's countdown has moved on. */
+const MOVE_REFRESH_MS = 60_000;
+
 const moveBanner = byId('move-banner');
 let moveState = loadMoveState(localStorage);
 /** What a move in this session is doing, or how it went wrong; null shows the standing offer. */
@@ -2889,8 +2892,9 @@ function setMoveStep(step: typeof moveStep): void {
 
 /** Everything saved here, read when the new page asks for it. */
 function moveSnapshot(): MovePayload {
-  const flushed = flushDraft();
+  // First, so that saving the open draft keeps what other tabs saved.
   store.adopt();
+  const flushed = flushDraft();
   damagedDrafts = 0;
   const drafts: MovedDraft[] = [];
   for (const { id, name, updatedAt, userNamed } of store.list()) {
@@ -2950,49 +2954,54 @@ function setupMoveBanner(): void {
   byId('move-action').addEventListener('click', onMoveAction);
   byId('move-later').addEventListener('click', snoozeMove);
   window.addEventListener('storage', (event) => {
-    if (!isMoveKey(event.key)) return;
-    moveState = loadMoveState(localStorage);
+    if (isMoveKey(event.key)) moveState = loadMoveState(localStorage);
+    else if (!isIndexKey(event.key)) return;
     refreshMoveBanner();
   });
-  // A tab left open for days: the countdown moves on and a hidden banner comes back.
-  document.addEventListener('visibilitychange', () => {
+  // A tab left open: the countdown moves on after midnight, and a hidden banner comes back.
+  const keepCurrent = (): void => {
     if (document.visibilityState === 'visible') refreshMoveBanner();
-  });
+  };
+  document.addEventListener('visibilitychange', keepCurrent);
+  window.setInterval(keepCurrent, MOVE_REFRESH_MS);
   refreshMoveBanner();
+}
+
+/**
+ * Keeps this tab's draft list up to date with other tabs, at the two addresses a move involves;
+ * without it, the next save here would drop drafts another tab took in, or their edit times.
+ */
+function followOtherTabs(): void {
+  if (location.origin !== OLD_ORIGIN && location.origin !== NEW_ORIGIN) return;
+  const adopt = (): void => {
+    store.adopt();
+    if (popover.matches(':popover-open')) refreshPopover();
+  };
+  window.addEventListener('storage', (event) => {
+    if (isIndexKey(event.key)) adopt();
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) adopt();
+  });
 }
 
 /** At the new address: takes the drafts in when the old one opened this page to hand them over. */
 function setupMoveIn(): void {
   if (location.origin !== NEW_ORIGIN) return;
-  // Another tab may take in a move; without this, the next save here would drop those drafts from the list.
-  const adoptMoved = (): void => {
-    store.adopt(true);
-    if (popover.matches(':popover-open')) refreshPopover();
-  };
-  window.addEventListener('storage', (event) => {
-    if (isIndexKey(event.key)) adoptMoved();
-  });
-  window.addEventListener('pageshow', (event) => {
-    if (event.persisted) adoptMoved();
-  });
-
   let added = 0;
   let ids = new Map<string, string>();
   let newSettings = false;
   receiveMove({
     save: (payload) => {
-      try {
-        ({ added, ids } = store.importMoved(payload.drafts));
-      } catch (error) {
-        return error instanceof DOMException && error.name === 'QuotaExceededError' ? 'full' : 'unknown';
-      }
       // Settings already changed here win over the ones from the old address.
       const moved = parseSettings(payload.settings);
       newSettings = isDefaultSettings(settings) && !isDefaultSettings(moved);
-      if (newSettings) {
-        Object.assign(settings, moved);
-        saveSettings(localStorage, settings);
+      try {
+        ({ added, ids } = store.importMoved(payload.drafts, newSettings ? moved : null));
+      } catch (error) {
+        return error instanceof DOMException && error.name === 'QuotaExceededError' ? 'full' : 'unknown';
       }
+      if (newSettings) Object.assign(settings, moved);
       return null;
     },
     onSaved: ({ activeId }) => {
@@ -3044,5 +3053,6 @@ setupLaunchQueue(async (handle) => {
 });
 void restoreFileFromLastSession();
 void restoreFolderFromLastSession();
+followOtherTabs();
 setupMoveBanner();
 setupMoveIn();
