@@ -646,6 +646,19 @@ describe('adopt', () => {
   });
 });
 
+describe('addCopy', () => {
+  it('saves a version under a free name without opening it', () => {
+    const storage = freshStorage();
+    const store = new DraftStore(storage);
+    const active = store.active.id;
+    store.addCopy('a.md', 'one');
+    const copy = store.addCopy('a.md', 'two');
+    expect(copy.name).toBe('a-2.md');
+    expect(new DraftStore(storage).read(copy.id)).toBe('two');
+    expect(store.active.id).toBe(active);
+  });
+});
+
 describe('readStrict', () => {
   it('tells damaged and missing drafts apart', () => {
     const storage = freshStorage();

@@ -7,9 +7,11 @@ import { previewSelectionLine, previewTopLine, previewVisibleLines, scrollPrevie
 import { countWords, readingLabel, wordsLabel } from './stats';
 import { debounce } from './debounce';
 import {
+  DEFAULT_DRAFT_NAME,
   DraftStore,
   clearBrowserData,
   hasVisited,
+  isBodyKey,
   isDefaultSettings,
   isIndexKey,
   isMoveKey,
@@ -140,6 +142,8 @@ editor.onUpdate = (update) => {
 };
 
 let doc: Doc = { kind: 'draft', id: store.active.id };
+/** The open draft as this tab last read or saved it; another tab may have saved something newer since. */
+let draftBase = { stored: '', shown: '' };
 let currentMode: Mode = 'write';
 let currentView: View = settings.defaultView;
 let saveState: SaveState = 'saved';
@@ -391,7 +395,9 @@ function onDocChange(): void {
 function saveDraft(): void {
   if (doc.kind !== 'draft') return;
   try {
+    keepOtherVersion(doc.id);
     store.write(doc.id, editor.text);
+    draftBase = { stored: editor.text, shown: editor.text };
     // Until the user names it, a draft takes its name from its opening heading.
     store.autoName(doc.id, editor.text);
     lastSavedAt = Date.now();
@@ -416,8 +422,46 @@ function flushDraft(): boolean {
   return saveState !== 'error';
 }
 
+/**
+ * Whether the open draft has edits made in this tab, or was deleted in another one. A draft that
+ * only changed in another tab is not dirty: saving it here would overwrite the newer text.
+ */
 function isDraftDirty(): boolean {
-  return doc.kind === 'draft' && editor.text !== store.read(doc.id);
+  if (doc.kind !== 'draft') return false;
+  return editor.text !== draftBase.shown || (editor.text !== '' && store.readStrict(doc.id) === undefined);
+}
+
+/** Loads a draft's saved text into the editor. */
+function loadDraft(id: string, keepCursor = false): void {
+  const stored = store.read(id);
+  editor.load(stored, keepCursor);
+  // The editor may normalise line endings, which is not an edit.
+  draftBase = { stored, shown: editor.text };
+}
+
+/** The open draft's text as another tab saved it since this one last read or saved it, or null. */
+function otherVersion(id: string): string | null {
+  const stored = store.readStrict(id);
+  return typeof stored === 'string' && stored !== draftBase.stored && stored !== editor.text ? stored : null;
+}
+
+/** Before a save overwrites text another tab saved meanwhile, keeps that text as a draft of its own. */
+function keepOtherVersion(id: string): void {
+  const other = otherVersion(id);
+  if (other === null) return;
+  if (other.trim() !== '') {
+    const copy = store.addCopy(versionName(store.get(id)?.name ?? DEFAULT_DRAFT_NAME, 'other tab'), other);
+    notify(`Another tab changed this draft too. Its version is saved as “${copy.name}”`);
+  }
+  // Kept: if saving fails and is retried, don't copy it again.
+  draftBase.stored = other;
+}
+
+/** Shows what another tab saved to the open draft, unless this tab has edits of its own. */
+function followOpenDraft(): void {
+  if (doc.kind !== 'draft' || isDraftDirty() || otherVersion(doc.id) === null) return;
+  loadDraft(doc.id, true);
+  redrawText();
 }
 
 async function saveDisk(): Promise<void> {
@@ -599,7 +643,7 @@ async function openHandle(handle: FileSystemFileHandle, customName?: string): Pr
 function showDraft(id: string): void {
   doc = { kind: 'draft', id };
   store.activate(id);
-  editor.load(store.read(id));
+  loadDraft(id);
   afterLoad();
 }
 
@@ -1154,6 +1198,11 @@ async function resolveExternal(target: FileDoc, diskText: string): Promise<void>
 function adoptDiskText(target: FileDoc, text: string): void {
   target.savedText = text;
   editor.load(text, true);
+  redrawText();
+}
+
+/** Redraws everything that depends on the text after it was replaced with a saved version. */
+function redrawText(): void {
   docWords = null;
   updateStats();
   updateEmptyHint();
@@ -1162,10 +1211,15 @@ function adoptDiskText(target: FileDoc, text: string): void {
   setSaveState('saved');
 }
 
+/** `notes.md` → `notes (label).md`. */
+function versionName(name: string, label: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? `${name.slice(0, dot)} (${label})${name.slice(dot)}` : `${name} (${label}).md`;
+}
+
 /** "Keep Both": the editor's version becomes a browser draft. Returns false if that failed. */
 function keepCopy(target: FileDoc): boolean {
-  const dot = target.name.lastIndexOf('.');
-  const base = dot > 0 ? `${target.name.slice(0, dot)} (my version)${target.name.slice(dot)}` : `${target.name} (my version).md`;
+  const base = versionName(target.name, 'my version');
   try {
     const copy = store.create(uniqueName(base, store.list().map((d) => d.name)), editor.text);
     notify(`Saved your version as the draft “${copy.name}”`, { label: 'Show', run: () => void switchDraft(copy.id) });
@@ -2894,6 +2948,7 @@ function setMoveStep(step: typeof moveStep): void {
 function moveSnapshot(): MovePayload {
   // First, so that saving the open draft keeps what other tabs saved.
   store.adopt();
+  followOpenDraft();
   const flushed = flushDraft();
   damagedDrafts = 0;
   const drafts: MovedDraft[] = [];
@@ -2902,6 +2957,8 @@ function moveSnapshot(): MovePayload {
     const open = doc.kind === 'draft' && doc.id === id;
     // Edits that could not be saved here (storage is full) can still move, as a newer version.
     if (open && !flushed) {
+      const other = otherVersion(id);
+      if (other !== null) drafts.push({ id, name, updatedAt, userNamed, text: other });
       drafts.push({ id, name, updatedAt: Date.now(), userNamed, text: editor.text });
       continue;
     }
@@ -2968,20 +3025,24 @@ function setupMoveBanner(): void {
 }
 
 /**
- * Keeps this tab's draft list up to date with other tabs, at the two addresses a move involves;
- * without it, the next save here would drop drafts another tab took in, or their edit times.
+ * Keeps this tab's draft list and open draft up to date with other tabs; without it, the next save
+ * here would drop drafts another tab added, or overwrite its edits.
  */
 function followOtherTabs(): void {
-  if (location.origin !== OLD_ORIGIN && location.origin !== NEW_ORIGIN) return;
   const adopt = (): void => {
     store.adopt();
+    // The open draft may have a new name.
+    if (doc.kind === 'draft') setSaveState(saveState, saveError);
     if (popover.matches(':popover-open')) refreshPopover();
   };
   window.addEventListener('storage', (event) => {
     if (isIndexKey(event.key)) adopt();
+    else if (doc.kind === 'draft' && isBodyKey(event.key, doc.id)) followOpenDraft();
   });
   window.addEventListener('pageshow', (event) => {
-    if (event.persisted) adopt();
+    if (!event.persisted) return;
+    adopt();
+    followOpenDraft();
   });
 }
 
@@ -3024,6 +3085,7 @@ function setupMoveIn(): void {
 function applyMovedSettings(): void {
   applyTheme();
   applyReading();
+  setView(chosenView ?? settings.defaultView);
   editor.setSmartLists(settings.smartLists);
   editor.setFocusMode(settings.focusMode);
   restoreOutline();
@@ -3045,7 +3107,7 @@ applyTheme();
 setupChrome();
 applyReading();
 installController.register();
-editor.load(store.read(doc.id));
+loadDraft(doc.id);
 afterLoad();
 setupLaunchQueue(async (handle) => {
   launchedFromFile = true;

@@ -281,7 +281,7 @@ export class DraftStore {
     }
   }
 
-  /** A draft's text for moving it: null when its body is damaged, undefined when it has none (deleted in another tab). */
+  /** A draft's text, telling apart what `read` returns as empty: null when its body is damaged, undefined when it has none (deleted in another tab). */
   readStrict(id: string): string | null | undefined {
     const stored = this.storage.getItem(contentKey(id));
     if (stored === null) return this.storage.getItem(legacyContentKey(id)) ?? undefined;
@@ -338,6 +338,18 @@ export class DraftStore {
       throw error;
     }
     return { added: written.length, ids };
+  }
+
+  /** Saves another version of a draft under a name of its own, without opening it. Throws if it does not fit. */
+  addCopy(name: string, text: string): DraftMeta {
+    const copy: DraftMeta = {
+      id: crypto.randomUUID(),
+      name: uniqueName(name, this.index.drafts.map((d) => d.name)),
+      updatedAt: Date.now(),
+      userNamed: true,
+    };
+    this.restore(copy, text);
+    return copy;
   }
 
   private hasBody(id: string): boolean {
@@ -565,6 +577,11 @@ export function saveMoveState(storage: Storage, state: MoveState): void {
 /** Whether a `storage` event is about the draft list. */
 export function isIndexKey(key: string | null): boolean {
   return key === INDEX_KEY;
+}
+
+/** Whether a `storage` event is about the text of draft `id`. */
+export function isBodyKey(key: string | null, id: string): boolean {
+  return key === contentKey(id);
 }
 
 export function isMoveKey(key: string | null): boolean {
