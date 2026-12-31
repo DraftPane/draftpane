@@ -149,7 +149,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
 - `package.json`: Project metadata, scripts, engine restrictions (`node >=22.12`), and dependencies.
 - `vite.config.ts`: Vite bundler configuration (`build.target: 'es2022'`, service worker plugin) and Vitest configuration (`test.environment: 'happy-dom'`).
 - `tsconfig.json`: Strict TypeScript compiler configuration.
-- `wrangler.jsonc`: Cloudflare Workers static assets deployment configuration. `routes` is the complete list of custom domains (`draftpane.app`, `draftpane.houlton.dev`); a deploy detaches any domain missing from it. Browser storage is per address, so removing `draftpane.houlton.dev` would strand the drafts saved there.
+- `wrangler.jsonc`: Cloudflare Workers static assets deployment configuration. `routes` is the complete list of custom domains (`draftpane.app`); a deploy detaches any domain missing from it. Never add `draftpane.houlton.dev`: it belongs to the migration page (`draftpane/migration-page`), which hands old drafts to `receiveMove` in `src/move.ts`, so keep that message format compatible.
 - `index.html`: Main HTML entry point, containing semantic DOM structure, popover, dialog, and pre-paint theme script.
 
 ## Runtime/Tooling Preferences
